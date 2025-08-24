@@ -1,0 +1,39 @@
+{
+  "name": "code-generation",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "dev": "mastra dev",
+    "build": "mastra build",
+    "start": "mastra start",
+    "test:workflow": "tsx test-workflow.ts",
+    "test:quick": "tsx test-workflow.ts quick",
+    "test:blog": "tsx test-workflow.ts blog",
+    "test:all": "tsx test-workflow.ts all",
+    "generate": "tsx test-workflow.ts custom"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "dependencies": {
+    "@ai-sdk/google": "^2.0.8",
+    "@ai-sdk/openai": "^1.0.0",
+    "@mastra/core": "^0.14.1",
+    "@mastra/libsql": "^0.13.4",
+    "@mastra/loggers": "^0.10.7",
+    "@mastra/memory": "^0.13.1",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.0",
+    "mastra": "^0.10.23",
+    "tsx": "^4.20.4",
+    "typescript": "^5.9.2"
+  }
+}

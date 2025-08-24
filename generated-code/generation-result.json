@@ -1,0 +1,307 @@
+{
+  "planner": {
+    "project_name": "Task Manager App",
+    "description": "A simple web application for managing tasks with a modern UI and RESTful API backend.",
+    "features": [
+      "Add new tasks with title and description",
+      "Mark tasks as completed",
+      "Delete tasks",
+      "View all tasks in a list",
+      "Modern UI design"
+    ],
+    "tech_stack": {
+      "frontend": "Next.js with TypeScript and React",
+      "backend": "FastAPI with Python",
+      "database": "MongoDB"
+    },
+    "database_models": [
+      {
+        "name": "Task",
+        "fields": [
+          {
+            "name": "title",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "description",
+            "type": "string",
+            "required": false
+          },
+          {
+            "name": "completed",
+            "type": "boolean",
+            "required": true
+          },
+          {
+            "name": "created_at",
+            "type": "string",
+            "required": true
+          }
+        ]
+      }
+    ],
+    "api_endpoints": [
+      {
+        "method": "POST",
+        "path": "/api/tasks",
+        "purpose": "Create a new task"
+      },
+      {
+        "method": "GET",
+        "path": "/api/tasks",
+        "purpose": "Retrieve all tasks"
+      },
+      {
+        "method": "PUT",
+        "path": "/api/tasks/{id}",
+        "purpose": "Update a task's completion status"
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/tasks/{id}",
+        "purpose": "Delete a task"
+      }
+    ],
+    "deliverables": [
+      "Frontend application with task management UI",
+      "Backend API with CRUD operations for tasks",
+      "Database schema for storing tasks"
+    ],
+    "acceptance_criteria": [
+      "User can add a task with a title and optional description",
+      "User can mark a task as completed",
+      "User can delete a task",
+      "User can view a list of all tasks",
+      "Application has a modern and responsive UI"
+    ]
+  },
+  "uiux": {
+    "design_approach": "The design approach for the Task Manager App is centered around a user-friendly, minimalistic interface that facilitates efficient task management. The philosophy emphasizes clarity, ease of use, and accessibility, ensuring a seamless experience across devices with a mobile-first responsive design.",
+    "theme": {
+      "primary_color": "#2563EB",
+      "secondary_color": "#34D399",
+      "background_color": "#FFFFFF",
+      "text_color": "#111827",
+      "accent_color": "#F97316"
+    },
+    "typography": {
+      "font_family": "'Inter', sans-serif",
+      "heading_style": "Bold, clear hierarchy with larger font sizes for titles and section headers",
+      "body_style": "Clean, readable with a focus on legibility and comfort for extended reading"
+    },
+    "layout_guidelines": [
+      "Use a grid layout for task lists to maintain alignment and spacing consistency.",
+      "Ensure sufficient white space around elements to enhance readability and focus.",
+      "Implement a sticky header for easy navigation and quick access to add tasks."
+    ],
+    "components": [
+      "TaskList: Displays all tasks with options to mark as completed or delete.",
+      "TaskItem: Individual task component with title, description, and action buttons.",
+      "AddTaskForm: Modal or inline form for adding new tasks with input validation.",
+      "Header: Contains navigation and quick access to add new tasks.",
+      "Footer: Provides links to support and additional resources."
+    ],
+    "user_experience": [
+      "Provide instant feedback on task actions (e.g., adding, completing, deleting) with animations or notifications.",
+      "Ensure a simple and intuitive flow for adding and managing tasks, minimizing the number of clicks required.",
+      "Enable keyboard shortcuts for power users to enhance efficiency."
+    ],
+    "accessibility": [
+      "Ensure all interactive elements are keyboard navigable and focusable.",
+      "Provide sufficient color contrast between text and background for readability.",
+      "Implement ARIA roles and attributes for screen readers to enhance the accessibility of task management features."
+    ]
+  },
+  "backend": {
+    "artifacts": [
+      {
+        "type": "python",
+        "filename": "app.py",
+        "purpose": "main_fastapi_application",
+        "complexity": "moderate",
+        "content": "from fastapi import FastAPI, HTTPException, Request, status\nfrom fastapi.middleware.cors import CORSMiddleware\nfrom fastapi.responses import JSONResponse\nfrom motor.motor_asyncio import AsyncIOMotorClient\nfrom bson import ObjectId\nfrom pydantic import BaseModel, Field\nfrom typing import Optional, List\nfrom datetime import datetime\nimport os\n\n# MongoDB connection setup\nMONGODB_URL = os.getenv(\"MONGODB_URL\", \"mongodb://localhost:27017\")\nDATABASE_NAME = os.getenv(\"DATABASE_NAME\", \"task_manager_db\")\n\nclient = AsyncIOMotorClient(MONGODB_URL)\ndatabase = client[DATABASE_NAME]\ntasks_collection = database.tasks\n\n# Pydantic models\nclass PyObjectId(ObjectId):\n    @classmethod\n    def __get_validators__(cls):\n        yield cls.validate\n    \n    @classmethod\n    def validate(cls, v):\n        if not ObjectId.is_valid(v):\n            raise ValueError(\"Invalid objectid\")\n        return ObjectId(v)\n    \n    @classmethod\n    def __modify_schema__(cls, field_schema):\n        field_schema.update(type=\"string\")\n\nclass TaskBase(BaseModel):\n    title: str\n    description: Optional[str] = None\n    completed: bool = False\n\nclass TaskCreate(TaskBase):\n    pass\n\nclass Task(TaskBase):\n    id: PyObjectId = Field(default_factory=PyObjectId, alias=\"_id\")\n    created_at: datetime = Field(default_factory=datetime.utcnow)\n\n    class Config:\n        allow_population_by_field_name = True\n        arbitrary_types_allowed = True\n        json_encoders = {ObjectId: str}\n\napp = FastAPI()\n\n# CORS middleware\napp.add_middleware(\n    CORSMiddleware,\n    allow_origins=[\"*\"],\n    allow_credentials=True,\n    allow_methods=[\"*\"],\n    allow_headers=[\"*\"],\n)\n\n# Exception handlers\n@app.exception_handler(ValueError)\nasync def value_error_handler(request: Request, exc: ValueError):\n    return JSONResponse(\n        status_code=400,\n        content={\"message\": f\"Invalid input: {str(exc)}\"}\n    )\n\n# API endpoints\n@app.post(\"/api/tasks\", response_model=Task)\nasync def create_task(task: TaskCreate):\n    task_dict = task.dict()\n    task_dict[\"created_at\"] = datetime.utcnow()\n    result = await tasks_collection.insert_one(task_dict)\n    created_task = await tasks_collection.find_one({\"_id\": result.inserted_id})\n    return Task(**created_task)\n\n@app.get(\"/api/tasks\", response_model=List[Task])\nasync def get_tasks():\n    tasks = await tasks_collection.find().to_list(100)\n    return [Task(**task) for task in tasks]\n\n@app.put(\"/api/tasks/{task_id}\", response_model=Task)\nasync def update_task(task_id: str, completed: bool):\n    if not ObjectId.is_valid(task_id):\n        raise HTTPException(status_code=400, detail=\"Invalid task ID\")\n    result = await tasks_collection.update_one(\n        {\"_id\": ObjectId(task_id)}, \n        {\"$set\": {\"completed\": completed}}\n    )\n    if result.matched_count == 0:\n        raise HTTPException(status_code=404, detail=\"Task not found\")\n    updated_task = await tasks_collection.find_one({\"_id\": ObjectId(task_id)})\n    return Task(**updated_task)\n\n@app.delete(\"/api/tasks/{task_id}\")\nasync def delete_task(task_id: str):\n    if not ObjectId.is_valid(task_id):\n        raise HTTPException(status_code=400, detail=\"Invalid task ID\")\n    result = await tasks_collection.delete_one({\"_id\": ObjectId(task_id)})\n    if result.deleted_count == 0:\n        raise HTTPException(status_code=404, detail=\"Task not found\")\n    return {\"message\": \"Task deleted successfully\"}\n\n@app.get(\"/health\")\nasync def health_check():\n    return {\"status\": \"healthy\", \"timestamp\": datetime.utcnow()}\n\n@app.get(\"/\")\nasync def root():\n    return {\"message\": \"Task Manager API is running\", \"docs\": \"/docs\"}"
+      },
+      {
+        "type": "text",
+        "filename": "requirements.txt",
+        "purpose": "python_dependencies",
+        "complexity": "simple",
+        "content": "fastapi==0.104.1\nuvicorn==0.24.0\nmotor==3.3.2\npymongo==4.6.0\npydantic==2.5.0\npython-jose[cryptography]==3.3.0\npasslib[bcrypt]==1.7.4\npython-multipart==0.0.6"
+      }
+    ],
+    "summary": {
+      "filesGenerated": 2,
+      "complexity": "moderate",
+      "features": [
+        "Add new tasks with title and description",
+        "Mark tasks as completed",
+        "Delete tasks",
+        "View all tasks in a list",
+        "Health check endpoint"
+      ],
+      "endpoints": [
+        "POST /api/tasks",
+        "GET /api/tasks",
+        "PUT /api/tasks/{id}",
+        "DELETE /api/tasks/{id}",
+        "GET /health",
+        "GET /"
+      ],
+      "dependencies": [
+        "fastapi==0.104.1",
+        "uvicorn==0.24.0",
+        "motor==3.3.2",
+        "pymongo==4.6.0",
+        "pydantic==2.5.0",
+        "python-jose[cryptography]==3.3.0",
+        "passlib[bcrypt]==1.7.4",
+        "python-multipart==0.0.6"
+      ],
+      "nextSteps": [
+        "Create the files in the sandbox environment",
+        "Install the dependencies using the requirements.txt",
+        "Run the FastAPI server using 'uvicorn app:app --reload'",
+        "Test the API endpoints to ensure they work correctly"
+      ]
+    },
+    "deployment": {
+      "command": "uvicorn app:app --reload",
+      "port": 8000,
+      "healthCheck": "http://localhost:8000/health",
+      "documentation": "http://localhost:8000/docs"
+    }
+  },
+  "frontend": {
+    "artifacts": [
+      {
+        "type": "react",
+        "filename": "components/TaskList.jsx",
+        "purpose": "UI component: TaskList: Displays all tasks with options to mark as completed or delete.",
+        "complexity": "moderate",
+        "framework": "react",
+        "content": "import React from 'react';\nimport TaskItem from './TaskItem';\n\nconst TaskList = ({ tasks, onComplete, onDelete }) => {\n  return (\n    <div className=\"space-y-4\">\n      {tasks.map(task => (\n        <TaskItem key={task.id} task={task} onComplete={onComplete} onDelete={onDelete} />\n      ))}\n    </div>\n  );\n};\n\nexport default TaskList;"
+      },
+      {
+        "type": "react",
+        "filename": "components/TaskItem.jsx",
+        "purpose": "UI component: TaskItem: Individual task component with title, description, and action buttons.",
+        "complexity": "moderate",
+        "framework": "react",
+        "content": "import React from 'react';\n\nconst TaskItem = ({ task, onComplete, onDelete }) => {\n  return (\n    <div className=\"p-4 bg-white shadow rounded flex justify-between items-center\">\n      <div>\n        <h3 className=\"text-lg font-bold text-gray-900\">{task.title}</h3>\n        <p className=\"text-gray-700\">{task.description}</p>\n      </div>\n      <div className=\"flex space-x-2\">\n        <button onClick={() => onComplete(task.id)} className=\"text-green-600 hover:text-green-800\">Complete</button>\n        <button onClick={() => onDelete(task.id)} className=\"text-red-600 hover:text-red-800\">Delete</button>\n      </div>\n    </div>\n  );\n};\n\nexport default TaskItem;"
+      },
+      {
+        "type": "react",
+        "filename": "components/AddTaskForm.jsx",
+        "purpose": "UI component: AddTaskForm: Modal or inline form for adding new tasks with input validation.",
+        "complexity": "moderate",
+        "framework": "react",
+        "content": "import React, { useState } from 'react';\n\nconst AddTaskForm = ({ onAdd }) => {\n  const [title, setTitle] = useState('');\n  const [description, setDescription] = useState('');\n\n  const handleSubmit = (e) => {\n    e.preventDefault();\n    if (title && description) {\n      onAdd({ title, description });\n      setTitle('');\n      setDescription('');\n    }\n  };\n\n  return (\n    <form onSubmit={handleSubmit} className=\"p-4 bg-gray-100 rounded\">\n      <div className=\"mb-4\">\n        <label className=\"block text-gray-700\">Title</label>\n        <input type=\"text\" value={title} onChange={(e) => setTitle(e.target.value)} className=\"w-full p-2 border rounded\" required />\n      </div>\n      <div className=\"mb-4\">\n        <label className=\"block text-gray-700\">Description</label>\n        <textarea value={description} onChange={(e) => setDescription(e.target.value)} className=\"w-full p-2 border rounded\" required></textarea>\n      </div>\n      <button type=\"submit\" className=\"bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700\">Add Task</button>\n    </form>\n  );\n};\n\nexport default AddTaskForm;"
+      },
+      {
+        "type": "react",
+        "filename": "components/Header.jsx",
+        "purpose": "UI component: Header: Contains navigation and quick access to add new tasks.",
+        "complexity": "simple",
+        "framework": "react",
+        "content": "import React from 'react';\n\nconst Header = ({ onAddTaskClick }) => {\n  return (\n    <header className=\"bg-blue-600 text-white p-4\">\n      <div className=\"container mx-auto flex justify-between items-center\">\n        <h1 className=\"text-2xl font-bold\">Task Manager</h1>\n        <button onClick={onAddTaskClick} className=\"bg-white text-blue-600 px-4 py-2 rounded hover:bg-gray-100\">Add Task</button>\n      </div>\n    </header>\n  );\n};\n\nexport default Header;"
+      },
+      {
+        "type": "react",
+        "filename": "components/Footer.jsx",
+        "purpose": "UI component: Footer: Provides links to support and additional resources.",
+        "complexity": "simple",
+        "framework": "react",
+        "content": "import React from 'react';\n\nconst Footer = () => {\n  return (\n    <footer className=\"bg-gray-800 text-white p-4\">\n      <div className=\"container mx-auto text-center\">\n        <p>&copy; 2023 Task Manager. All rights reserved.</p>\n      </div>\n    </footer>\n  );\n};\n\nexport default Footer;"
+      },
+      {
+        "type": "react",
+        "filename": "pages/index.jsx",
+        "purpose": "Main landing page",
+        "complexity": "complex",
+        "framework": "nextjs",
+        "content": "import React, { useState, useEffect } from 'react';\nimport Header from '../components/Header';\nimport Footer from '../components/Footer';\nimport TaskList from '../components/TaskList';\nimport AddTaskForm from '../components/AddTaskForm';\n\nconst Home = () => {\n  const [tasks, setTasks] = useState([]);\n  const [showAddTaskForm, setShowAddTaskForm] = useState(false);\n\n  useEffect(() => {\n    fetchTasks();\n  }, []);\n\n  const fetchTasks = async () => {\n    try {\n      const response = await fetch('http://localhost:8000/api/tasks');\n      const data = await response.json();\n      setTasks(data);\n    } catch (error) {\n      console.error('Error fetching tasks:', error);\n    }\n  };\n\n  const addTask = async (task) => {\n    try {\n      const response = await fetch('http://localhost:8000/api/tasks', {\n        method: 'POST',\n        headers: {\n          'Content-Type': 'application/json',\n        },\n        body: JSON.stringify(task),\n      });\n      if (response.ok) {\n        fetchTasks();\n        setShowAddTaskForm(false);\n      }\n    } catch (error) {\n      console.error('Error adding task:', error);\n    }\n  };\n\n  const completeTask = async (id) => {\n    try {\n      await fetch(`http://localhost:8000/api/tasks/${id}`, {\n        method: 'PUT',\n      });\n      fetchTasks();\n    } catch (error) {\n      console.error('Error completing task:', error);\n    }\n  };\n\n  const deleteTask = async (id) => {\n    try {\n      await fetch(`http://localhost:8000/api/tasks/${id}`, {\n        method: 'DELETE',\n      });\n      fetchTasks();\n    } catch (error) {\n      console.error('Error deleting task:', error);\n    }\n  };\n\n  return (\n    <div className=\"min-h-screen flex flex-col\">\n      <Header onAddTaskClick={() => setShowAddTaskForm(true)} />\n      <main className=\"flex-grow container mx-auto p-4\">\n        {showAddTaskForm && <AddTaskForm onAdd={addTask} />}\n        <TaskList tasks={tasks} onComplete={completeTask} onDelete={deleteTask} />\n      </main>\n      <Footer />\n    </div>\n  );\n};\n\nexport default Home;"
+      },
+      {
+        "type": "css",
+        "filename": "styles/globals.css",
+        "purpose": "Global styles for the application",
+        "complexity": "simple",
+        "framework": "tailwind",
+        "content": "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n\nbody {\n  font-family: 'Inter', sans-serif;\n  background-color: #FFFFFF;\n  color: #111827;\n}"
+      },
+      {
+        "type": "json",
+        "filename": "package.json",
+        "purpose": "project_dependencies",
+        "complexity": "moderate",
+        "framework": "nextjs",
+        "content": "{\n  \"name\": \"task-manager-app\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"scripts\": {\n    \"dev\": \"next dev\",\n    \"build\": \"next build\",\n    \"start\": \"next start\"\n  },\n  \"dependencies\": {\n    \"next\": \"13.0.0\",\n    \"react\": \"18.2.0\",\n    \"react-dom\": \"18.2.0\",\n    \"tailwindcss\": \"^3.0.0\"\n  },\n  \"devDependencies\": {\n    \"autoprefixer\": \"^10.4.0\",\n    \"postcss\": \"^8.4.0\"\n  }\n}"
+      }
+    ],
+    "summary": {
+      "filesGenerated": 8,
+      "complexity": "moderate",
+      "components": [
+        "TaskList",
+        "TaskItem",
+        "AddTaskForm",
+        "Header",
+        "Footer"
+      ],
+      "pages": [
+        "Home"
+      ],
+      "dependencies": [
+        "next",
+        "react",
+        "react-dom",
+        "tailwindcss"
+      ],
+      "features": [
+        "Add new tasks with title and description",
+        "Mark tasks as completed",
+        "Delete tasks",
+        "View all tasks in a list",
+        "Modern UI design"
+      ],
+      "nextSteps": [
+        "Install npm packages using the generated package.json",
+        "Run the development server using 'npm run dev'",
+        "Test the application for functionality and responsiveness",
+        "Integrate with the backend API endpoints",
+        "Deploy the application to a hosting platform"
+      ]
+    },
+    "deployment": {
+      "buildCommand": "next build",
+      "devCommand": "next dev",
+      "port": 3000,
+      "publicUrl": "http://localhost:3000",
+      "framework": "nextjs"
+    }
+  },
+  "generatedFiles": {
+    "backend": [
+      "generated-code\\backend\\app.py",
+      "generated-code\\backend\\requirements.txt"
+    ],
+    "frontend": [
+      "generated-code\\frontend\\components\\TaskList.jsx",
+      "generated-code\\frontend\\components\\TaskItem.jsx",
+      "generated-code\\frontend\\components\\AddTaskForm.jsx",
+      "generated-code\\frontend\\components\\Header.jsx",
+      "generated-code\\frontend\\components\\Footer.jsx",
+      "generated-code\\frontend\\pages\\index.jsx",
+      "generated-code\\frontend\\styles\\globals.css",
+      "generated-code\\frontend\\package.json"
+    ]
+  },
+  "stats": {
+    "totalTime": 52836,
+    "plannerTime": 5572,
+    "parallelTime": 31193,
+    "frontendTime": 16039,
+    "totalFiles": 10
+  }
+}

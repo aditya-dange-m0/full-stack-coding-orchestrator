@@ -1,0 +1,14 @@
+import React from 'react';
+
+const Header = ({ onAddTaskClick }) => {
+  return (
+    <header className="bg-blue-600 text-white p-4">
+      <div className="container mx-auto flex justify-between items-center">
+        <h1 className="text-2xl font-bold">Task Manager</h1>
+        <button onClick={onAddTaskClick} className="bg-white text-blue-600 px-4 py-2 rounded hover:bg-gray-100">Add Task</button>
+      </div>
+    </header>
+  );
+};
+
+export default Header;
