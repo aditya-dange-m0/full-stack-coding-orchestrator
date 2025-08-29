@@ -21,22 +21,6 @@ const FrontendCodeArtifactSchema = z.object({
 
 const FrontendGenerationSchema = z.object({
   artifacts: z.array(FrontendCodeArtifactSchema).describe('Array of frontend code artifacts generated'),
-  summary: z.object({
-    filesGenerated: z.number().describe('Number of files generated'),
-    complexity: z.enum(['simple', 'moderate', 'complex']).describe('Overall complexity assessment'),
-    components: z.array(z.string()).describe('List of React components created'),
-    pages: z.array(z.string()).describe('List of pages/routes created'),
-    dependencies: z.array(z.string()).describe('List of npm dependencies required'),
-    features: z.array(z.string()).describe('List of implemented features'),
-    nextSteps: z.array(z.string()).describe('Recommended next steps for development/deployment')
-  }).describe('Summary of the generated frontend'),
-  deployment: z.object({
-    buildCommand: z.string().describe('Command to build the application'),
-    devCommand: z.string().describe('Command to start development server'),
-    port: z.number().describe('Port the dev server will run on'),
-    publicUrl: z.string().describe('Public URL for the application'),
-    framework: z.string().describe('Frontend framework used')
-  }).describe('Deployment information')
 });
 
 export type FrontendGenerationOutput = z.infer<typeof FrontendGenerationSchema>;
@@ -110,7 +94,8 @@ export const frontendCodeGenerationAgent = new Agent({
     const { model } = getBackendModel(modelId);
     return model;
   },
-  tools: frontendTools,
+  // tools: frontendTools,
+  tools:{},
   defaultGenerateOptions: ({ runtimeContext }) => {
     const modelId = (runtimeContext?.get('modelIdentifier') as string) || 'openai:gpt-4o';
     const { config } = getBackendModel(modelId);
@@ -161,7 +146,7 @@ export async function executeFrontendCodeGeneration(input: FrontendGenerationInp
     // Generate the user prompt
     const userPrompt = getFrontendUserPrompt(promptRequirements);
 
-    console.log('🚀 Executing Frontend Code Generation Agent...');
+    console.log('🚀 Executing Frontend Code Generation Agent (Manual Mode)...');
     console.log(`📝 Project: ${requirements.projectName}`);
     console.log(`⚛️ Framework: ${requirements.framework}`);
     console.log(`🎨 Styling: ${requirements.styling}`);
@@ -181,23 +166,36 @@ export async function executeFrontendCodeGeneration(input: FrontendGenerationInp
       }
     });
 
-    // Validate the response
-    if (!response.object) {
-      throw new Error('Frontend agent did not return structured output');
+    console.log('✅ Frontend Agent response received (Manual Mode)');
+    console.log('📊 Response type:', typeof response);
+    console.log('📋 Response text preview:', response.text?.substring(0, 200) + '...');
+
+    // Parse artifacts using the updated extraction function
+    const artifacts = response.text ? extractFrontendCodeArtifacts(response.text) : [];
+
+    console.log(`📦 Total artifacts extracted: ${artifacts.length}`);
+    artifacts.forEach((artifact, index) => {
+      console.log(`   ${index + 1}. ${artifact.filename} (${artifact.content.length} chars) - ${artifact.type}`);
+    });
+
+
+    // Construct the output manually
+    const generatedOutput: FrontendGenerationOutput = {
+      artifacts
+    };
+
+    // Validate we have required artifacts
+    const hasMainComponent = artifacts.some(artifact => 
+      artifact.filename.includes('App.') || 
+      artifact.filename.includes('index.') ||
+      artifact.filename.includes('main.') ||
+      artifact.type === 'react'
+    );
+
+    if (!hasMainComponent) {
+      console.log('❌ No main component file found in artifacts');
+      throw new Error('Frontend agent did not generate any main component files');
     }
-
-    // Parse and validate the output
-    const generatedOutput = FrontendGenerationSchema.parse(response.object);
-
-    // Post-generation validation and enhancement
-    await validateGeneratedFrontendCode(generatedOutput);
-
-    console.log('✅ Frontend Code Generation completed successfully');
-    console.log(`📁 Generated ${generatedOutput.summary.filesGenerated} files`);
-    console.log(`🏗️ Complexity: ${generatedOutput.summary.complexity}`);
-    console.log(`🧩 Components: ${generatedOutput.summary.components.length}`);
-    console.log(`📄 Pages: ${generatedOutput.summary.pages.length}`);
-    console.log(`📦 Dependencies: ${generatedOutput.summary.dependencies.length}`);
 
     return generatedOutput;
 
@@ -270,9 +268,6 @@ export async function executeFrontendErrorFix(
     }
 
     const fixedOutput = FrontendGenerationSchema.parse(response.object);
-
-    console.log('✅ Frontend Error Fix completed');
-    console.log(`🔧 Fixed ${fixedOutput.summary.filesGenerated} files`);
 
     return fixedOutput;
 
@@ -362,23 +357,6 @@ function extractFrontendRequirements(input: FrontendGenerationInput): FrontendRe
     }
   }
 
-  // Extract API integration from backend output
-  if (input.backendOutput) {
-    // Construct server URL from port and default host
-    const serverUrl = `http://localhost:${input.backendOutput.deployment.port}`;
-    
-    requirements.apiIntegration = {
-      baseUrl: serverUrl,
-      endpoints: input.backendOutput.summary.endpoints.map(endpoint => {
-        const [method, path] = endpoint.split(' ');
-        return {
-          method: method || 'GET',
-          path: path || endpoint,
-          purpose: `API endpoint for ${endpoint}`
-        };
-      })
-    };
-  }
 
   return requirements;
 }
@@ -490,28 +468,6 @@ async function validateGeneratedFrontendCode(output: FrontendGenerationOutput): 
   if (!packageFile) {
     console.warn('⚠️ Package.json file was not generated - this may need to be created manually');
   }
-
-  // Validate that all required components are mentioned in the summary
-  if (output.summary.components.length === 0) {
-    console.warn('⚠️ No React components found in summary');
-  }
-
-  // Validate that dependencies are specified
-  if (output.summary.dependencies.length === 0) {
-    console.warn('⚠️ No dependencies found in summary');
-  }
-
-  // Check for basic React patterns in main file
-  const appContent = appFile.content.toLowerCase();
-  if (!appContent.includes('react')) {
-    console.warn('⚠️ React import not found in main application file');
-  }
-
-  if (!appContent.includes('export') && !appContent.includes('function')) {
-    console.warn('⚠️ No component export found in main application file');
-  }
-
-  console.log('✅ Frontend code validation completed');
 }
 
 /**
@@ -522,11 +478,11 @@ async function validateGeneratedFrontendCode(output: FrontendGenerationOutput): 
 export function extractFrontendCodeArtifacts(responseText: string): FrontendCodeArtifact[] {
   const artifacts: FrontendCodeArtifact[] = [];
   
-  // Regex to match codeartifact XML tags
-  const artifactRegex = /<codeartifact\s+([^>]+)>([\s\S]*?)<\/codeartifact>/g;
-  
+  // Primary: Extract <codeartifact> tags (as used in frontend prompt)
+  const codeArtifactRegex = /<codeartifact\s+([^>]+)>([\s\S]*?)<\/codeartifact>/g;
   let match: RegExpExecArray | null;
-  while ((match = artifactRegex.exec(responseText)) !== null) {
+  
+  while ((match = codeArtifactRegex.exec(responseText)) !== null) {
     const attributesStr = match[1];
     const content = match[2].trim();
     
@@ -552,7 +508,102 @@ export function extractFrontendCodeArtifacts(responseText: string): FrontendCode
     artifacts.push(artifact);
   }
   
+  // Fallback: Extract <file> tags (similar to route.ts)
+  if (artifacts.length === 0) {
+    const fileRegex = /<file\s+path="([^"]+)"[^>]*>([\s\S]*?)<\/file>/g;
+    
+    while ((match = fileRegex.exec(responseText)) !== null) {
+      const filePath = match[1];
+      const content = match[2].trim();
+      
+      if (filePath && content) {
+        // Determine artifact type based on file extension
+        const artifactType = getArtifactType(filePath);
+        const complexity = assessCodeComplexity(content);
+        
+        const artifact: FrontendCodeArtifact = {
+          type: artifactType,
+          filename: filePath,
+          purpose: `Generated ${artifactType} file`,
+          complexity: complexity,
+          framework: 'react' as 'react' | 'nextjs' | 'vite',
+          content: content
+        };
+        
+        artifacts.push(artifact);
+      }
+    }
+  }
+  
+  // Additional fallback: Extract code blocks with filename comments
+  if (artifacts.length === 0) {
+    const codeBlockPattern = /```(?:typescript|tsx|jsx|javascript|css|json)?\s*(?:\/\/\s*([^\n]+\.(?:tsx?|jsx?|css|json))|\/\*\s*([^\*]+\.(?:tsx?|jsx?|css|json))\s*\*\/)?\s*([\s\S]*?)```/g;
+    
+    let fileIndex = 1;
+    while ((match = codeBlockPattern.exec(responseText)) !== null) {
+      const filename = match[1] || match[2] || `Component${fileIndex}.tsx`;
+      const content = match[3].trim();
+      
+      if (content) {
+        const artifactType = getArtifactType(filename);
+        const complexity = assessCodeComplexity(content);
+        
+        const artifact: FrontendCodeArtifact = {
+          type: artifactType,
+          filename: filename,
+          purpose: `Generated ${artifactType} file`,
+          complexity: complexity,
+          framework: 'react' as 'react' | 'nextjs' | 'vite',
+          content: content
+        };
+        
+        artifacts.push(artifact);
+        fileIndex++;
+      }
+    }
+  }
+  
   return artifacts;
+}
+
+/**
+ * Helper function to determine artifact type from file path
+ */
+function getArtifactType(filePath: string): 'react' | 'javascript' | 'typescript' | 'css' | 'json' | 'html' {
+  const ext = filePath.split('.').pop()?.toLowerCase() || '';
+  
+  if (ext === 'tsx' || ext === 'jsx') return 'react';
+  if (ext === 'ts') return 'typescript';
+  if (ext === 'js') return 'javascript';
+  if (ext === 'css') return 'css';
+  if (ext === 'json') return 'json';
+  if (ext === 'html') return 'html';
+  
+  return 'react'; // Default to react
+}
+
+/**
+ * Helper function to assess code complexity
+ */
+function assessCodeComplexity(content: string): 'simple' | 'moderate' | 'complex' {
+  const lines = content.split('\n').length;
+  const hasHooks = /use[A-Z]/.test(content);
+  const hasAsyncCode = /async|await|Promise/.test(content);
+  const hasStateManagement = /useState|useReducer|useContext/.test(content);
+  const hasApiCalls = /fetch|axios|api/.test(content);
+  
+  let complexityScore = 0;
+  if (lines > 100) complexityScore += 2;
+  else if (lines > 50) complexityScore += 1;
+  
+  if (hasHooks) complexityScore += 1;
+  if (hasAsyncCode) complexityScore += 1;
+  if (hasStateManagement) complexityScore += 1;
+  if (hasApiCalls) complexityScore += 1;
+  
+  if (complexityScore <= 2) return 'simple';
+  if (complexityScore <= 4) return 'moderate';
+  return 'complex';
 }
 
 /**

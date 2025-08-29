@@ -24,8 +24,8 @@ export const createFileInSandbox = createTool({
       const { promises: fs } = await import('fs');
       const path = await import('path');
       
-      // Create file in generated-code/backend directory
-      const baseDir = './generated-code/backend';
+      // Create file in ai-generated-code/backend directory
+      const baseDir = '../ai-generated-code/backend';
       const fullDirectory = directory ? path.join(baseDir, directory) : baseDir;
       const filepath = path.join(fullDirectory, filename);
       
@@ -76,7 +76,7 @@ export const editFileInSandbox = createTool({
       const { promises: fs } = await import('fs');
       const path = await import('path');
       
-      const baseDir = './generated-code/backend';
+      const baseDir = '../ai-generated-code/backend';
       const filepath = path.join(baseDir, filename);
       
       console.log(`[editFileInSandbox] Editing file: ${filepath} (${operation})`);
@@ -143,7 +143,7 @@ export const readFileFromSandbox = createTool({
       const { promises: fs } = await import('fs');
       const path = await import('path');
       
-      const baseDir = './generated-code/backend';
+      const baseDir = '../ai-generated-code/backend';
       const filepath = path.join(baseDir, filename);
       
       console.log(`[readFileFromSandbox] Reading file: ${filepath}`);

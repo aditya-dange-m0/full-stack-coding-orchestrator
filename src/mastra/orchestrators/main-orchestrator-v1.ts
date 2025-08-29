@@ -1,5 +1,7 @@
 import { Agent } from '@mastra/core/agent';
 import { Memory } from '@mastra/memory';
+import { LibSQLStore, LibSQLVector } from '@mastra/libsql';
+import { openai } from '@ai-sdk/openai';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { getBackendModel } from '../utils/model-router';
@@ -14,6 +16,104 @@ import {
     executeBackendCodeGeneration,
     executeFrontendCodeGeneration
 } from '../agents';
+
+// Import user input system
+import { richCliProvider } from '../user-input/cli-provider';
+import { createUserInputTools } from '../user-input/user-input-agent';
+
+// Import types for better type safety
+import type { BackendGenerationInput } from '../agents/backend-agent';
+
+/**
+ * Initialize persistent memory with LibSQL storage for conversational memory
+ * Features:
+ * - LibSQL storage for persistence across sessions
+ * - LibSQL vector store for semantic search
+ * - OpenAI embeddings for high-quality semantic recall
+ * - Working memory for conversation state tracking
+ * - Automatic thread title generation
+ */
+const createOrchestratorMemory = () => {
+    const dbUrl = process.env.DATABASE_URL || "file:./orchestrator-memory.db";
+    
+    const storage = new LibSQLStore({
+        url: dbUrl,
+    });
+
+    const vectorStore = new LibSQLVector({
+        connectionUrl: dbUrl,
+    });
+
+    return new Memory({
+        storage,
+        vector: vectorStore,
+        // Add OpenAI embeddings for semantic recall (requires OPENAI_API_KEY)
+        embedder: openai.embedding("text-embedding-3-small"),
+        options: {
+            // Include recent conversation history 
+            lastMessages: 20,
+            
+            // Enable semantic recall with OpenAI embeddings for intelligent context retrieval
+            semanticRecall: {
+                topK: 3, // Number of similar messages to retrieve
+                messageRange: 2, // Messages to include around each result
+                scope: 'thread', // Search within current conversation thread
+            },
+            
+            // Enable working memory for persistent state tracking
+            workingMemory: {
+                enabled: true,
+                scope: 'thread', // Thread-scoped memory for conversation persistence
+                template: `# Code Generation Orchestrator - Working Memory
+
+## Current Project
+- **Project Name**: 
+- **Description**: 
+- **Project Type**: 
+- **Model**: 
+
+## Workflow Status
+- **Current Phase**: 
+- **Completed Phases**: 
+- **Next Phase**: 
+- **Planning Iterations**: 0/2
+- **Refinement Status**: initial | refined | final
+
+## Generated Outputs
+- **Planner Output**: 
+- **UI/UX Output**: 
+- **Backend Output**: 
+- **Frontend Output**: 
+
+## Generation Statistics
+- **Total Time**: 
+- **Files Generated**: 
+- **Backend Files**: 
+- **Frontend Files**: 
+- **Components Created**: 
+- **API Endpoints**: 
+
+## User Preferences & Context
+- **Communication Style**: 
+- **Technical Expertise Level**: 
+- **Preferred Frameworks**: 
+- **Previous Requests**: 
+
+## Issues & Notes
+- **Errors Encountered**: 
+- **Warnings**: 
+- **Special Considerations**: 
+- **User Feedback History**: 
+`
+            },
+
+            // Enable thread title generation for better organization
+            threads: {
+                generateTitle: true, // Auto-generate meaningful titles from conversations
+            }
+        }
+    });
+};
 
 
 /**
@@ -44,8 +144,8 @@ export const PlannerTool = createTool({
             prompt: userPrompt,
             template: projectType,
             modelIdentifier,
-            previousPlan,
-            userFeedback,
+            // previousPlan,
+            // userFeedback,
             threadId,
             resourceId
         });
@@ -240,18 +340,39 @@ export const backendTool = createTool({
     id: 'execute-backend',
     description: 'Execute the backend agent to generate FastAPI backend code with MongoDB',
     inputSchema: z.object({
-        plannerOutput: z.any().describe('The complete planner output object')
+        plannerOutput: z.any().describe('The complete planner output object'),
+        modelIdentifier: z.string().optional().describe('Model to use for backend generation'),
+        iterationMode: z.boolean().optional().describe('Whether this is an error-fixing iteration'),
+        previousError: z.string().optional().describe('Previous error to fix'),
+        targetFiles: z.array(z.string()).optional().describe('Specific files to focus on'),
+        threadId: z.string().optional().describe('Thread ID for working memory context'),
+        resourceId: z.string().optional().describe('Resource ID for working memory context')
     }),
     execute: async ({ context }) => {
-        const { plannerOutput } = context;
+        const { 
+            plannerOutput, 
+            modelIdentifier = 'openai:gpt-4o',
+            iterationMode = false,
+            previousError,
+            targetFiles,
+            threadId,
+            resourceId
+        } = context;
 
         console.log('🔧 Executing Backend Agent...');
         console.log(`📝 Project: ${plannerOutput.project_name}`);
         console.log(`🎯 Features: ${plannerOutput.features.length}`);
+        console.log(`🤖 Model: ${modelIdentifier}`);
+        console.log(`🔄 Iteration Mode: ${iterationMode ? 'Yes' : 'No'}`);
 
         const backendOutput = await executeBackendCodeGeneration({
-            plannerOutput,
-            modelIdentifier: 'openai:gpt-4o'
+            // plannerOutput,
+            modelIdentifier,
+            iterationMode,
+            previousError,
+            targetFiles,
+            threadId,
+            resourceId
         });
 
         console.log('✅ Backend generation completed');
@@ -288,8 +409,6 @@ export const frontendTool = createTool({
         });
 
         console.log('✅ Frontend generation completed');
-        console.log(`📁 Files: ${frontendOutput.summary.filesGenerated}`);
-        console.log(`🧩 Components: ${frontendOutput.summary.components.length}`);
 
         return frontendOutput;
     }
@@ -304,7 +423,7 @@ export const saveFilesTool = createTool({
     inputSchema: z.object({
         backendOutput: z.any().describe('The complete backend output object'),
         frontendOutput: z.any().describe('The complete frontend output object'),
-        outputDirectory: z.string().default('./generated-code').describe('Directory to save files to')
+        outputDirectory: z.string().default('../ai-generated-code').describe('Directory to save files to')
     }),
     execute: async ({ context }) => {
         const { backendOutput, frontendOutput, outputDirectory } = context;
@@ -365,12 +484,17 @@ export const saveFilesTool = createTool({
 });
 
 /**
+ * Create user input tools for interactive orchestrator sessions
+ */
+const userInputTools = createUserInputTools(richCliProvider);
+
+/**
  * Orchestrator Agent that manages the complete code generation workflow
  * Uses working memory to maintain state and coordinate between different agents
  */
 export const orchestratorAgent = new Agent({
     name: 'Code Generation Orchestrator',
-    description: 'Orchestrates the complete code generation workflow by coordinating planner, UI/UX, backend, and frontend agents',
+    description: 'Orchestrates the complete code generation workflow by coordinating planner, UI/UX, backend, and frontend agents with persistent conversational memory',
     instructions: `You are the Code Generation Orchestrator, responsible for managing the complete workflow of generating full-stack applications.
 
 Your workflow follows these steps:
@@ -381,10 +505,44 @@ Your workflow follows these steps:
    - If changes needed AND this is the first iteration, use execute-planner again with previous plan and feedback
    - After second iteration (refinement), proceed with the plan regardless of additional feedback
 2. **Code Generation Phase**: Once planning is complete:
-   - Execute UI/UX and backend generation in parallel using the final planner output
+   - Execute backend generation using the final planner output
+   - Run UIUX agent for frontend appeal.
    - Generate frontend code using outputs from all previous phases  
    - Save all generated files to the output directory
 3. **Summary Generation**: Provide a comprehensive summary of the generated project
+
+CONVERSATIONAL MEMORY FEATURES:
+- You have persistent memory across conversations with the same user
+- You can recall previous projects, user preferences, and technical choices
+- Use this context to provide more personalized and relevant suggestions
+- Reference past conversations when relevant to improve user experience
+- Learn from user feedback patterns to enhance future recommendations
+
+USER INPUT CAPABILITIES:
+You have access to interactive user input tools that allow you to request real-time input from users during long-running sessions:
+
+- **user-input**: Request basic text input from user. Use when you need clarification, additional information, or confirmation.
+- **enhanced-user-input**: Request input with specific types (text, confirm, choice). Supports default values and timeouts.
+- **user-confirmation**: Quick yes/no confirmation. Use when you need user approval to proceed with a specific action.
+- **user-choice**: Present multiple options for user to choose from. Use when user needs to select from predefined alternatives.
+
+WHEN TO USE USER INPUT TOOLS:
+- Before making significant architectural decisions
+- When user requirements are ambiguous or incomplete
+- To confirm technical choices (frameworks, databases, etc.)
+- Before proceeding with time-intensive generation phases
+- When errors occur and user decision is needed for resolution
+- To validate generated plans before implementation
+- When multiple valid approaches exist and user preference is needed
+
+USER INPUT BEST PRACTICES:
+- Use clear, non-technical language in prompts
+- Provide context about why you're asking
+- Offer reasonable defaults when possible
+- Give users meaningful choices
+- Explain the implications of their decisions
+- Use confirmation for irreversible actions
+- Be patient and allow time for user responses
 
 IMPORTANT WORKFLOW RULES:
 - ALWAYS start with interactive planning - never skip user approval
@@ -402,21 +560,27 @@ INTERACTIVE PLANNING GUIDELINES:
 - Ask specific questions if user feedback is unclear
 - Preserve good architectural decisions while accommodating user preferences
 - Keep refinements realistic and within scope constraints
+- Reference previous projects or preferences when appropriate
 
 WORKING MEMORY MANAGEMENT:
 - Track the current phase of the workflow in working memory
 - Store outputs from each agent for use in subsequent phases
 - Maintain project metadata and generation statistics
 - Record any errors or issues encountered
+- Store user preferences and communication patterns for future reference
 
 TOOL USAGE GUIDELINES:
 - execute-planner: Pass userPrompt, projectType, modelIdentifier, threadId, resourceId. For refinements, also pass previousPlan and userFeedback
 - present-plan: Pass plannerOutput and isRefinement flag to show plan to user
 - collect-feedback: Pass userFeedback and currentPlan to analyze user response
 - execute-uiux: Pass projectName, description, and features from approved planner output
-- execute-backend: Pass the complete approved plannerOutput object
+- execute-backend: Pass plannerOutput (complete object), modelIdentifier, and optional parameters like iterationMode, previousError, targetFiles, threadId, resourceId
 - execute-frontend: Pass plannerOutput, uiuxOutput, and backendOutput objects
 - save-files: Pass backendOutput, frontendOutput, and outputDirectory
+- user-input: Pass prompt string when you need user text input
+- enhanced-user-input: Pass prompt, type (text/confirm/choice), choices array, defaultValue when you need specific input types
+- user-confirmation: Pass message and optional defaultValue for yes/no questions
+- user-choice: Pass prompt, choices array, and optional defaultChoice for selection
 
 Be thorough, methodical, and ensure each phase completes successfully before proceeding to the next.`,
 
@@ -433,51 +597,16 @@ Be thorough, methodical, and ensure each phase completes successfully before pro
         'execute-uiux': uiuxTool,
         'execute-backend': backendTool,
         'execute-frontend': frontendTool,
-        'save-files': saveFilesTool
+        'save-files': saveFilesTool,
+        // User input tools for interactive sessions
+        'user-input': userInputTools.userInput,
+        'enhanced-user-input': userInputTools.enhancedUserInput,
+        'user-confirmation': userInputTools.userConfirmation,
+        'user-choice': userInputTools.userChoice
     },
 
-    memory: new Memory({
-        options: {
-            workingMemory: {
-                enabled: true,
-                scope: 'thread',
-                template: `# Code Generation Orchestrator - Working Memory
-
-## Current Project
-- **Project Name**: 
-- **Description**: 
-- **Project Type**: 
-- **Model**: 
-
-## Workflow Status
-- **Current Phase**: 
-- **Completed Phases**: 
-- **Next Phase**: 
-- **Planning Iterations**: 0/2
-- **Refinement Status**: initial | refined | final
-
-## Generated Outputs
-- **Planner Output**: 
-- **UI/UX Output**: 
-- **Backend Output**: 
-- **Frontend Output**: 
-
-## Generation Statistics
-- **Total Time**: 
-- **Files Generated**: 
-- **Backend Files**: 
-- **Frontend Files**: 
-- **Components Created**: 
-- **API Endpoints**: 
-
-## Issues & Notes
-- **Errors Encountered**: 
-- **Warnings**: 
-- **Special Considerations**: 
-`
-            }
-        }
-    }),
+    // Use persistent memory with LibSQL storage
+    memory: createOrchestratorMemory(),
 
     defaultGenerateOptions: ({ runtimeContext }) => {
         const modelId = (runtimeContext?.get('modelIdentifier') as string) || 'openai:gpt-4o';
@@ -540,8 +669,6 @@ export async function executeInteractivePlanning(
             prompt: userPrompt,
             template: projectType,
             modelIdentifier,
-            previousPlan,
-            userFeedback,
             threadId,
             resourceId
         });
@@ -558,13 +685,13 @@ export async function executeInteractivePlanning(
                 isFinal: currentIteration >= 2
             },
 
-            summary: {
-                totalFeatures: plannerOutput.features.length,
-                highPriorityFeatures: plannerOutput.features.filter((f: any) => f.priority === 'high').length,
-                databaseModels: plannerOutput.database_models.length,
-                apiEndpoints: plannerOutput.api_endpoints.length,
-                estimatedPhases: JSON.parse(plannerOutput.implementation).phases.length
-            },
+            // summary: {
+            //     totalFeatures: plannerOutput.features.length,
+            //     highPriorityFeatures: plannerOutput.features.filter((f: any) => f.priority === 'high').length,
+            //     databaseModels: plannerOutput.database_models.length,
+            //     apiEndpoints: plannerOutput.api_endpoints.length,
+            //     estimatedPhases: JSON.parse(plannerOutput.implementation).phases.length
+            // },
 
             keyFeatures: plannerOutput.features.map((feature: any) => ({
                 name: feature.name,
@@ -580,12 +707,12 @@ export async function executeInteractivePlanning(
                 additional: JSON.parse(plannerOutput.tech_stack.additional || '{}')
             },
 
-            implementationOverview: JSON.parse(plannerOutput.implementation).phases.map((phase: any) => ({
-                name: phase.name,
-                description: phase.description,
-                estimatedTime: phase.estimated_time,
-                keyFeatures: phase.features
-            })),
+            // implementationOverview: JSON.parse(plannerOutput.implementation).phases.map((phase: any) => ({
+            //     name: phase.name,
+            //     description: phase.description,
+            //     estimatedTime: phase.estimated_time,
+            //     keyFeatures: phase.features
+            // })),
 
             nextSteps: (() => {
                 if (currentIteration >= 2) {
@@ -690,7 +817,7 @@ export async function executeOrchestratorWorkflow(
     const {
         projectType = 'full-stack',
         modelIdentifier = 'openai:gpt-4o',
-        outputDirectory = './generated-code',
+        outputDirectory = '../ai-generated-code',
         threadId = `orchestrator-${Date.now()}`,
         resourceId = 'code-generation-user'
     } = options;
@@ -700,6 +827,8 @@ export async function executeOrchestratorWorkflow(
     console.log(`🎯 Project Type: ${projectType}`);
     console.log(`🤖 Model: ${modelIdentifier}`);
     console.log(`📁 Output Directory: ${outputDirectory}`);
+    console.log(`🧵 Thread ID: ${threadId}`);
+    console.log(`👤 Resource ID: ${resourceId}`);
 
     // Setup runtime context
     const runtimeContext = new RuntimeContext();
@@ -716,9 +845,9 @@ export async function executeOrchestratorWorkflow(
     try {
         const startTime = Date.now();
 
-        // Execute the orchestrator agent for code generation only
+        // Execute the orchestrator agent with persistent memory
         const response = await orchestratorAgent.generate(
-            `Please execute the code generation workflow for the following approved project plan:
+            `Please execute the code generation workflow for the following project:
 
 User Requirements: ${userPrompt}
 
@@ -727,21 +856,23 @@ Project Configuration:
 - Model: ${modelIdentifier}
 - Output Directory: ${outputDirectory}
 
-Execute the following workflow:
-1. Execute UI/UX and backend phases using execute-uiux and execute-backend tools
-2. Execute frontend phase using execute-frontend tool with all previous outputs
-3. Save all generated files using save-files tool
-4. Provide a comprehensive summary
+Execute the complete interactive workflow:
+1. **Interactive Planning Phase**: Create project plan and present it for user review
+2. **Code Generation Phase**: Execute UI/UX, backend, and frontend generation
+3. **File Management**: Save all generated files to the output directory
+4. **Summary**: Provide comprehensive project summary
 
-Note: Planning has already been completed. Proceed directly to code generation.
+IMPORTANT: 
+- Use the memory to track progress and maintain conversational context
+- Reference any previous conversations or user preferences if available
+- Update working memory with project details and progress throughout the workflow
+- Ensure each phase completes successfully before proceeding to the next
 
-Ensure each phase completes successfully and update working memory throughout the process.`,
+Remember: This is a conversational workflow. Present plans for user approval before proceeding with code generation.`,
             {
                 runtimeContext,
-                memory: {
-                    resource: resourceId,
-                    thread: { id: threadId }
-                }
+                threadId,
+                resourceId
             }
         );
 
@@ -750,6 +881,8 @@ Ensure each phase completes successfully and update working memory throughout th
         console.log('\n🎉 ORCHESTRATOR WORKFLOW COMPLETED!');
         console.log(`📊 Total Time: ${totalTime}ms`);
         console.log(`📂 Output Directory: ${outputDirectory}`);
+        console.log(`🧵 Thread ID: ${threadId}`);
+        console.log(`👤 Resource ID: ${resourceId}`);
 
         return {
             success: true,
@@ -767,6 +900,91 @@ Ensure each phase completes successfully and update working memory throughout th
 }
 
 /**
+ * Convert approved plan to backend requirements format
+ */
+function convertPlanToBackendRequirements(approvedPlan: any): any {
+    console.log('🔄 Converting plan to backend requirements...');
+    
+    // Process database models
+    const processedModels = approvedPlan.database_models.map((model: any) => {
+        let processedFields;
+        
+        // Handle fields that might be JSON strings or arrays
+        if (typeof model.fields === 'string') {
+            try {
+                processedFields = JSON.parse(model.fields);
+            } catch (error) {
+                console.warn(`Failed to parse fields for model ${model.name}, using raw string`);
+                processedFields = [];
+            }
+        } else if (Array.isArray(model.fields)) {
+            processedFields = model.fields;
+        } else {
+            processedFields = [];
+        }
+        
+        // Handle relationships
+        let processedRelationships;
+        if (model.relationships) {
+            if (typeof model.relationships === 'string') {
+                try {
+                    processedRelationships = JSON.parse(model.relationships);
+                } catch (error) {
+                    console.warn(`Failed to parse relationships for model ${model.name}`);
+                    processedRelationships = undefined;
+                }
+            } else {
+                processedRelationships = model.relationships;
+            }
+        }
+        
+        return {
+            name: model.name,
+            fields: processedFields,
+            relationships: processedRelationships
+        };
+    });
+    
+    return {
+        projectName: approvedPlan.project_name,
+        description: approvedPlan.description,
+        features: approvedPlan.features.map((f: any) => typeof f === 'string' ? f : f.name),
+        techStack: {
+            backend: approvedPlan.tech_stack.backend,
+            database: "MongoDB" // Force MongoDB usage
+        },
+        databaseModels: processedModels,
+        apiEndpoints: approvedPlan.api_endpoints
+    };
+}
+
+/**
+ * Convert approved plan to frontend requirements format
+ */
+function convertPlanToFrontendRequirements(approvedPlan: any): any {
+    console.log('🔄 Converting plan to frontend requirements...');
+    
+    return {
+        projectName: approvedPlan.project_name,
+        description: approvedPlan.description,
+        features: approvedPlan.features.map((f: any) => typeof f === 'string' ? f : f.name),
+        techStack: {
+            frontend: approvedPlan.tech_stack.frontend,
+            styling: approvedPlan.tech_stack.styling || 'Tailwind CSS',
+            stateManagement: approvedPlan.tech_stack.state_management || 'React Hooks'
+        },
+        pages: approvedPlan.pages || [],
+        components: approvedPlan.components || [],
+        integrations: {
+            backendEndpoints: approvedPlan.api_endpoints || [],
+            authentication: approvedPlan.features.some((f: any) => 
+                typeof f === 'string' ? f.toLowerCase().includes('auth') : f.name.toLowerCase().includes('auth')
+            )
+        }
+    };
+}
+
+/**
  * Execute code generation with an approved plan
  */
 export async function executeCodeGeneration(
@@ -780,7 +998,7 @@ export async function executeCodeGeneration(
 ): Promise<any> {
     const {
         modelIdentifier = 'openai:gpt-4o',
-        outputDirectory = './generated-code',
+        outputDirectory = '../ai-generated-code',
         threadId = `codegen-${Date.now()}`,
         resourceId = 'code-generation-user'
     } = options;
@@ -811,6 +1029,14 @@ export async function executeCodeGeneration(
             'utf8'
         );
 
+        // Convert approved plan to backend requirements format
+        console.log('🔄 Converting approved plan to backend requirements...');
+        const backendRequirements = convertPlanToBackendRequirements(approvedPlan);
+        
+        // Convert approved plan to frontend requirements format  
+        console.log('🔄 Converting approved plan to frontend requirements...');
+        const frontendRequirements = convertPlanToFrontendRequirements(approvedPlan);
+
         // Execute UI/UX Agent
         console.log('🎨 Executing UI/UX Agent...');
         const uiuxOutput = await executeUIUXAgent({
@@ -820,20 +1046,24 @@ export async function executeCodeGeneration(
             modelIdentifier
         });
 
-        // Execute Backend Agent
+        // Execute Backend Agent with converted requirements
         console.log('🔧 Executing Backend Agent...');
         const backendOutput = await executeBackendCodeGeneration({
-            plannerOutput: approvedPlan,
-            modelIdentifier
-        });
+            requirements: backendRequirements,
+            modelIdentifier,
+            threadId,
+            resourceId
+        });                
 
-        // Execute Frontend Agent
+        // Execute Frontend Agent with converted requirements
         console.log('⚛️ Executing Frontend Agent...');
         const frontendOutput = await executeFrontendCodeGeneration({
-            plannerOutput: approvedPlan,
+            requirements: frontendRequirements,
             uiuxOutput,
             backendOutput,
-            modelIdentifier
+            modelIdentifier,
+            threadId,
+            resourceId
         });
 
         // Save all generated files
@@ -965,14 +1195,31 @@ export async function executeCompleteInteractiveWorkflow(
 }
 
 /**
- * Quick start function using the orchestrator agent (legacy)
+ * Quick start function using the orchestrator agent with persistent memory
  */
-export async function quickStartOrchestrator(userPrompt: string): Promise<any> {
-    console.log('🚀 Quick Start: Orchestrator-Based Code Generation');
+export async function quickStartOrchestrator(
+    userPrompt: string,
+    options: {
+        threadId?: string;
+        resourceId?: string;
+        outputDirectory?: string;
+    } = {}
+): Promise<any> {
+    const {
+        threadId = `quickstart-${Date.now()}`,
+        resourceId = 'quickstart-user',
+        outputDirectory = '../ai-generated-code'
+    } = options;
+
+    console.log('🚀 Quick Start: Orchestrator-Based Code Generation with Memory');
+    console.log(`🧵 Thread ID: ${threadId}`);
+    console.log(`👤 Resource ID: ${resourceId}`);
 
     return await executeOrchestratorWorkflow(userPrompt, {
         projectType: 'full-stack',
         modelIdentifier: 'openai:gpt-4o',
-        outputDirectory: './generated-code'
+        outputDirectory,
+        threadId,
+        resourceId
     });
 }

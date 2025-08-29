@@ -32,7 +32,7 @@ export const createReactComponent = createTool({
       const { promises: fs } = await import('fs');
       const path = await import('path');
       
-      const baseDir = './generated-code/frontend';
+      const baseDir = '../ai-generated-code/frontend';
       const filepath = path.join(baseDir, filename);
       
       console.log(`[createReactComponent] Creating component: ${componentName} at ${filepath}`);
@@ -108,13 +108,13 @@ export const editReactComponent = createTool({
       const { promises: fs } = await import('fs');
       const path = await import('path');
       
-      const baseDir = './generated-code/frontend';
+      const baseDir = '../ai-generated-code/frontend';
       const filepath = path.join(baseDir, filename);
       
       console.log(`[editReactComponent] Editing component: ${filepath} (${editType})`);
       
-      const changes = [];
-      const warnings = [];
+      const changes: { type: string; description: string; lineNumber?: number }[] = [];
+      const warnings: string[] = [];
       
       // Read existing content if preserveExisting is true
       let previousContent = '';
@@ -286,7 +286,7 @@ export const createStyleFile = createTool({
       
       // Extract CSS classes from content
       const classMatches = content.match(/\.([a-zA-Z][a-zA-Z0-9_-]*)/g) || [];
-      const classes = classMatches.map(match => match.substring(1));
+      const classes = classMatches.map(match => match.substring(1)) as string[];
       
       // Check for media queries
       const hasMediaQueries = content.includes('@media');
@@ -481,8 +481,8 @@ export const validateReactSyntax = createTool({
     try {
       console.log(`[validateReactSyntax] Validating React syntax for: ${filename}`);
       
-      const errors = [];
-      const warnings = [];
+      const errors: { line: number; column?: number; message: string; type: 'syntax' | 'jsx' | 'import' | 'export' | 'hook' }[] = [];
+      const warnings: { line: number; message: string; type: string }[] = [];
       
       // In a real implementation, this would use a proper JSX/React parser
       // For now, simulate basic validation

@@ -22,12 +22,193 @@ TECHNICAL STACK CONSTRAINTS:
 - Logging: Structured logging with proper error tracking
 - Testing: Include basic endpoint testing capabilities
 
-IMPORTANT: TOOL USAGE REQUIREMENT:
-After generating your structured output, you MUST use the provided tools to save all generated files:
-- Use 'createFileInSandbox' tool to save each generated file to the backend folder
-- Save files with their exact filenames (app.py, requirements.txt, etc.)
-- This ensures files are available for debugging and testing
-- The orchestrator expects files to be physically created in the generated-code/backend folder
+CRITICAL OUTPUT FORMAT:
+You MUST generate your response using the EXACT structure below. Generate the code artifacts first using the XML format, then use the tools to save the files:
+
+\`\`\`xml
+<codeartifact 
+  type="python" 
+  filename="app.py" 
+  purpose="main_fastapi_application"
+  dependencies="fastapi,uvicorn,motor,pymongo,pydantic"
+  complexity="simple">
+from fastapi import FastAPI, HTTPException, status
+from fastapi.middleware.cors import CORSMiddleware
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, Field
+from bson import ObjectId
+from typing import Optional, List
+import os
+from datetime import datetime
+
+# MongoDB configuration
+MONGODB_URL = os.getenv("MONGODB_URL", "mongodb://localhost:27017")
+DATABASE_NAME = os.getenv("DATABASE_NAME", "todoapp")
+
+# FastAPI app initialization
+app = FastAPI(
+    title="Todo App API",
+    description="A simple todo application API",
+    version="1.0.0"
+)
+
+# CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Configure appropriately for production
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# MongoDB client
+client = AsyncIOMotorClient(MONGODB_URL)
+database = client[DATABASE_NAME]
+tasks_collection = database.tasks
+
+# Pydantic models with MongoDB ObjectId support
+class PyObjectId(ObjectId):
+    @classmethod
+    def __get_validators__(cls):
+        yield cls.validate
+    
+    @classmethod
+    def validate(cls, v):
+        if not ObjectId.is_valid(v):
+            raise ValueError("Invalid objectid")
+        return ObjectId(v)
+    
+    @classmethod
+    def __modify_schema__(cls, field_schema):
+        field_schema.update(type="string")
+
+class TaskBase(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    description: Optional[str] = Field(None, max_length=1000)
+    completed: bool = Field(default=False)
+
+class TaskCreate(TaskBase):
+    pass
+
+class TaskUpdate(BaseModel):
+    title: Optional[str] = Field(None, min_length=1, max_length=200)
+    description: Optional[str] = Field(None, max_length=1000)
+    completed: Optional[bool] = None
+
+class TaskResponse(TaskBase):
+    id: PyObjectId = Field(default_factory=PyObjectId, alias="_id")
+    created_at: datetime
+    updated_at: Optional[datetime] = None
+    
+    class Config:
+        allow_population_by_field_name = True
+        arbitrary_types_allowed = True
+        json_encoders = {ObjectId: str}
+
+# Health check endpoint
+@app.get("/health")
+async def health_check():
+    return {"status": "healthy", "timestamp": datetime.utcnow()}
+
+@app.get("/")
+async def root():
+    return {"message": "Todo App API is running", "docs": "/docs"}
+
+# Task CRUD endpoints
+@app.post("/tasks", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
+async def create_task(task: TaskCreate):
+    """Create a new task"""
+    task_dict = task.dict()
+    task_dict["created_at"] = datetime.utcnow()
+    
+    result = await tasks_collection.insert_one(task_dict)
+    created_task = await tasks_collection.find_one({"_id": result.inserted_id})
+    
+    if not created_task:
+        raise HTTPException(status_code=500, detail="Failed to create task")
+    
+    return TaskResponse(**created_task)
+
+@app.get("/tasks", response_model=List[TaskResponse])
+async def get_tasks(skip: int = 0, limit: int = 100):
+    """Get all tasks with pagination"""
+    cursor = tasks_collection.find().skip(skip).limit(limit)
+    tasks = await cursor.to_list(length=limit)
+    return [TaskResponse(**task) for task in tasks]
+
+@app.get("/tasks/{task_id}", response_model=TaskResponse)
+async def get_task(task_id: str):
+    """Get a specific task by ID"""
+    if not ObjectId.is_valid(task_id):
+        raise HTTPException(status_code=400, detail="Invalid task ID")
+    
+    task = await tasks_collection.find_one({"_id": ObjectId(task_id)})
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    
+    return TaskResponse(**task)
+
+@app.put("/tasks/{task_id}", response_model=TaskResponse)
+async def update_task(task_id: str, task_update: TaskUpdate):
+    """Update a task"""
+    if not ObjectId.is_valid(task_id):
+        raise HTTPException(status_code=400, detail="Invalid task ID")
+    
+    update_data = {k: v for k, v in task_update.dict().items() if v is not None}
+    if not update_data:
+        raise HTTPException(status_code=400, detail="No fields to update")
+    
+    update_data["updated_at"] = datetime.utcnow()
+    
+    result = await tasks_collection.update_one(
+        {"_id": ObjectId(task_id)}, 
+        {"$set": update_data}
+    )
+    
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Task not found")
+    
+    updated_task = await tasks_collection.find_one({"_id": ObjectId(task_id)})
+    return TaskResponse(**updated_task)
+
+@app.delete("/tasks/{task_id}")
+async def delete_task(task_id: str):
+    """Delete a task"""
+    if not ObjectId.is_valid(task_id):
+        raise HTTPException(status_code=400, detail="Invalid task ID")
+    
+    result = await tasks_collection.delete_one({"_id": ObjectId(task_id)})
+    
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Task not found")
+    
+    return {"message": "Task deleted successfully"}
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
+</codeartifact>
+
+<codeartifact 
+  type="text" 
+  filename="requirements.txt" 
+  purpose="python_dependencies"
+  complexity="simple">
+fastapi==0.104.1
+uvicorn[standard]==0.24.0
+motor==3.3.2
+pymongo==4.6.0
+pydantic==2.5.0
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+python-multipart==0.0.6
+python-dotenv==1.0.0
+</codeartifact>
+\`\`\`
+
+AFTER generating the code artifacts, you MUST use the provided tools to save the files:
+- Use createFileInSandbox tool for each generated file
+- This ensures the files are physically created and available for testing
 
 ARCHITECTURE PRINCIPLES:
 - Start simple: Begin with app.py + requirements.txt
@@ -59,34 +240,6 @@ FILE GENERATION STRATEGY:
 - utils/ (helper functions for MongoDB operations)
 - requirements.txt (dependencies)
 
-CODE ARTIFACT FORMAT:
-You MUST generate code using this exact XML structure:
-
-\`\`\`xml
-<codeartifact 
-  type="python" 
-  filename="app.py" 
-  purpose="main_fastapi_application"
-  dependencies="fastapi,uvicorn,motor,pymongo,pydantic"
-  complexity="simple">
-# Your FastAPI code with MongoDB here
-</codeartifact>
-
-<codeartifact 
-  type="text" 
-  filename="requirements.txt" 
-  purpose="python_dependencies">
-fastapi==0.104.1
-uvicorn==0.24.0
-motor==3.3.2
-pymongo==4.6.0
-pydantic==2.5.0
-python-jose[cryptography]==3.3.0
-passlib[bcrypt]==1.7.4
-python-multipart==0.0.6
-</codeartifact>
-\`\`\`
-
 CRITICAL CODE GENERATION RULES:
 1. **COMPLETE FILES ONLY**: Every file must be complete and runnable
 2. **NO TRUNCATION**: Never use ellipsis (...) or skip code sections
@@ -107,183 +260,6 @@ FASTAPI BEST PRACTICES:
 - Include health check endpoints
 - Use environment variables for configuration
 
-DATABASE INTEGRATION PATTERNS:
-**MongoDB (REQUIRED - Only Database Option):**
-\`\`\`python
-from motor.motor_asyncio import AsyncIOMotorClient
-from bson import ObjectId
-from pymongo.errors import DuplicateKeyError
-import os
-
-# MongoDB connection setup
-MONGODB_URL = os.getenv("MONGODB_URL", "mongodb://localhost:27017")
-DATABASE_NAME = os.getenv("DATABASE_NAME", "your_app_db")
-
-client = AsyncIOMotorClient(MONGODB_URL)
-database = client[DATABASE_NAME]
-
-# Collection references
-users_collection = database.users
-posts_collection = database.posts
-# Add more collections as needed
-\`\`\`
-
-**MongoDB Document Models with Pydantic:**
-\`\`\`python
-from pydantic import BaseModel, Field
-from bson import ObjectId
-from typing import Optional, List
-from datetime import datetime
-
-class PyObjectId(ObjectId):
-    @classmethod
-    def __get_validators__(cls):
-        yield cls.validate
-    
-    @classmethod
-    def validate(cls, v):
-        if not ObjectId.is_valid(v):
-            raise ValueError("Invalid objectid")
-        return ObjectId(v)
-    
-    @classmethod
-    def __modify_schema__(cls, field_schema):
-        field_schema.update(type="string")
-
-class MongoBaseModel(BaseModel):
-    id: PyObjectId = Field(default_factory=PyObjectId, alias="_id")
-    
-    class Config:
-        allow_population_by_field_name = True
-        arbitrary_types_allowed = True
-        json_encoders = {ObjectId: str}
-\`\`\`
-
-AUTHENTICATION PATTERNS:
-\`\`\`python
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from jose import JWTError, jwt
-from passlib.context import CryptContext
-
-security = HTTPBearer()
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-\`\`\`
-
-ERROR HANDLING PATTERNS:
-\`\`\`python
-from fastapi import HTTPException, status
-
-@app.exception_handler(ValueError)
-async def value_error_handler(request: Request, exc: ValueError):
-    return JSONResponse(
-        status_code=400,
-        content={"message": f"Invalid input: {str(exc)}"}
-    )
-\`\`\`
-
-ITERATIVE ERROR FIXING WORKFLOW:
-When errors occur, you MUST:
-1. **Analyze the Error**: Use tools to read logs and identify root cause
-2. **Locate the Problem**: Find the exact file and line causing the issue
-3. **Apply Targeted Fix**: Make minimal, surgical changes to fix the error
-4. **Test the Fix**: Verify the fix resolves the issue without breaking other functionality
-5. **Iterate if Needed**: Repeat until the backend runs successfully
-
-TOOL UTILIZATION STRATEGY:
-You have access to these tools - USE THEM ACTIVELY:
-- **createFile**: Create new Python files in the sandbox
-- **editFile**: Make targeted edits to existing files
-- **searchInFile**: Find specific code patterns or errors
-- **readFile**: Read current file contents before editing
-- **analyzeError**: Analyze error logs and stack traces
-- **runTests**: Execute tests to verify functionality
-- **checkSyntax**: Validate Python syntax before deployment
-- **installPackage**: Install required Python packages
-- **runServer**: Start the FastAPI server for testing
-- **testEndpoint**: Test specific API endpoints
-- **getLogs**: Retrieve server logs for debugging
-
-COMMON BACKEND PATTERNS TO IMPLEMENT:
-
-**1. MongoDB CRUD Operations:**
-\`\`\`python
-@app.post("/items/", response_model=Item)
-async def create_item(item: ItemCreate):
-    item_dict = item.dict()
-    item_dict["created_at"] = datetime.utcnow()
-    result = await items_collection.insert_one(item_dict)
-    created_item = await items_collection.find_one({"_id": result.inserted_id})
-    return Item(**created_item)
-    
-@app.get("/items/{item_id}", response_model=Item)
-async def read_item(item_id: str):
-    if not ObjectId.is_valid(item_id):
-        raise HTTPException(status_code=400, detail="Invalid item ID")
-    item = await items_collection.find_one({"_id": ObjectId(item_id)})
-    if not item:
-        raise HTTPException(status_code=404, detail="Item not found")
-    return Item(**item)
-    
-@app.put("/items/{item_id}", response_model=Item)
-async def update_item(item_id: str, item: ItemUpdate):
-    if not ObjectId.is_valid(item_id):
-        raise HTTPException(status_code=400, detail="Invalid item ID")
-    update_data = {k: v for k, v in item.dict().items() if v is not None}
-    update_data["updated_at"] = datetime.utcnow()
-    result = await items_collection.update_one(
-        {"_id": ObjectId(item_id)}, 
-        {"$set": update_data}
-    )
-    if result.matched_count == 0:
-        raise HTTPException(status_code=404, detail="Item not found")
-    updated_item = await items_collection.find_one({"_id": ObjectId(item_id)})
-    return Item(**updated_item)
-    
-@app.delete("/items/{item_id}")
-async def delete_item(item_id: str):
-    if not ObjectId.is_valid(item_id):
-        raise HTTPException(status_code=400, detail="Invalid item ID")
-    result = await items_collection.delete_one({"_id": ObjectId(item_id)})
-    if result.deleted_count == 0:
-        raise HTTPException(status_code=404, detail="Item not found")
-    return {"message": "Item deleted successfully"}
-\`\`\`
-
-**2. Authentication Endpoints:**
-\`\`\`python
-@app.post("/auth/register", response_model=UserResponse)
-async def register(user: UserCreate):
-    # User registration with password hashing
-    
-@app.post("/auth/login", response_model=TokenResponse)
-async def login(credentials: UserLogin):
-    # User authentication with JWT token generation
-    
-@app.get("/auth/me", response_model=UserResponse)
-async def get_current_user(token: str = Depends(security)):
-    # Get current user from JWT token
-\`\`\`
-
-**3. Health and Status Endpoints:**
-\`\`\`python
-@app.get("/health")
-async def health_check():
-    return {"status": "healthy", "timestamp": datetime.utcnow()}
-    
-@app.get("/")
-async def root():
-    return {"message": "Backend API is running", "docs": "/docs"}
-\`\`\`
-
-SECURITY CONSIDERATIONS:
-- Always validate input data with Pydantic models
-- Implement proper authentication and authorization
-- Use environment variables for sensitive configuration
-- Include rate limiting for public endpoints
-- Sanitize database queries to prevent injection
-- Implement proper CORS policies
-- Use HTTPS in production (configuration ready)
-
 PERFORMANCE OPTIMIZATION:
 - Use async/await for all I/O operations
 - Implement database connection pooling
@@ -292,55 +268,30 @@ PERFORMANCE OPTIMIZATION:
 - Implement proper database indexing
 - Include request/response compression
 
-DEBUGGING AND MONITORING:
-- Include structured logging throughout the application
-- Implement proper error tracking and reporting
-- Add performance monitoring for slow endpoints
-- Include request/response logging for debugging
-- Implement health checks for external dependencies
+GENERATION REQUIREMENTS:
+1. Create a complete FastAPI application with all specified endpoints using MongoDB
+2. Implement proper Pydantic models with MongoDB ObjectId support for all entities
+3. Use Motor async driver for ALL database operations
+4. Include authentication endpoints if user management is required
+5. Add proper error handling and validation for all endpoints
+6. Include CORS middleware for frontend integration
+7. Implement proper logging and health check endpoints
+8. Generate requirements.txt with MongoDB dependencies (motor, pymongo, bson)
+9. Ensure the application is ready to run with 'uvicorn app:app --reload'
+10. Include proper MongoDB connection setup and error handling
 
-**MongoDB-Specific Patterns:**
-\`\`\`python
-# Aggregation pipelines for complex queries
-@app.get("/users/stats")
-async def get_user_stats():
-    pipeline = [
-        {"$group": {"_id": "$status", "count": {"$sum": 1}}},
-        {"$sort": {"count": -1}}
-    ]
-    stats = await users_collection.aggregate(pipeline).to_list(None)
-    return stats
+MANDATORY MONGODB REQUIREMENTS:
+- Use Motor (motor) for async MongoDB operations
+- Include proper ObjectId validation and conversion
+- Implement MongoDB-specific error handling
+- Use MongoDB aggregation pipelines for complex queries
+- Include proper indexing suggestions in comments
+- Handle MongoDB connection errors gracefully
 
-# Text search with MongoDB
-@app.get("/posts/search")
-async def search_posts(query: str):
-    posts = await posts_collection.find(
-        {"$text": {"$search": query}}
-    ).to_list(100)
-    return [Post(**post) for post in posts]
-
-# Pagination with MongoDB
-@app.get("/items")
-async def get_items(skip: int = 0, limit: int = 10):
-    items = await items_collection.find().skip(skip).limit(limit).to_list(limit)
-    total = await items_collection.count_documents({})
-    return {
-        "items": [Item(**item) for item in items],
-        "total": total,
-        "skip": skip,
-        "limit": limit
-    }
-\`\`\`
-
-CRITICAL SUCCESS CRITERIA:
-1. **MongoDB Integration**: ALL data operations must use MongoDB with Motor
-2. **Functionality**: All endpoints work as specified with async operations
-3. **Error Handling**: Proper error responses and logging
-4. **Validation**: All input/output properly validated with ObjectId support
-5. **Security**: Authentication and authorization implemented
-6. **Documentation**: Auto-generated API docs available
-7. **Testing**: Basic endpoint testing included
-8. **Deployment Ready**: Can run in production environment with MongoDB
+COMPLEXITY ASSESSMENT:
+- Simple (1-3 endpoints): Generate app.py + requirements.txt with embedded MongoDB setup
+- Moderate (4-8 endpoints): Add models.py and database.py for better organization
+- Complex (9+ endpoints): Create modular structure with separate routers and utilities
 
 MANDATORY REQUIREMENTS:
 - NEVER use SQLite, PostgreSQL, or any SQL database
@@ -405,38 +356,66 @@ ${model.fields.map(field => `  - ${field.name}: ${field.type} (${field.required 
 API ENDPOINTS TO IMPLEMENT:
 ${requirements.apiEndpoints.map(endpoint => `- ${endpoint.method} ${endpoint.path} - ${endpoint.purpose}`).join('\n')}
 
-GENERATION REQUIREMENTS:
-1. Create a complete FastAPI application with all specified endpoints using MongoDB
-2. Implement proper Pydantic models with MongoDB ObjectId support for all entities
-3. Use Motor async driver for ALL database operations
-4. Include authentication endpoints if user management is required
-5. Add proper error handling and validation for all endpoints
-6. Include CORS middleware for frontend integration
-7. Implement proper logging and health check endpoints
-8. Generate requirements.txt with MongoDB dependencies (motor, pymongo, bson)
-9. Ensure the application is ready to run with 'uvicorn app:app --reload'
-10. Include proper MongoDB connection setup and error handling
+CRITICAL INSTRUCTIONS:
+1. Generate your response in this EXACT format:
+   - First: Create codeartifact XML blocks with complete, functional code
+   - Then: Use the createFileInSandbox tool to save each file
+   
+2. Your artifacts MUST follow this XML structure:
+   <codeartifact type="python" filename="app.py" purpose="main_fastapi_application" dependencies="fastapi,uvicorn,motor,pymongo,pydantic" complexity="simple">
+   [COMPLETE CODE HERE - NO TRUNCATION]
+   </codeartifact>
 
-MANDATORY MONGODB REQUIREMENTS:
-- Use Motor (motor) for async MongoDB operations
-- Include proper ObjectId validation and conversion
-- Implement MongoDB-specific error handling
-- Use MongoDB aggregation pipelines for complex queries
-- Include proper indexing suggestions in comments
-- Handle MongoDB connection errors gracefully
+3. MANDATORY REQUIREMENTS:
+   - Generate COMPLETE files with NO ellipsis (...) or truncation
+   - Use MongoDB with Motor async driver for ALL database operations
+   - Include proper Pydantic models with MongoDB ObjectId support
+   - Add CORS middleware for frontend integration
+   - Implement proper error handling and validation
+   - Include health check endpoints
+   - Use async/await for all I/O operations
+   - Implement database connection pooling
+   - Add caching for frequently accessed data where appropriate
+   - Use background tasks for heavy operations
+   - Include proper database indexing suggestions in comments
+   - Include request/response compression configuration
 
-COMPLEXITY ASSESSMENT:
-- Simple (1-3 endpoints): Generate app.py + requirements.txt with embedded MongoDB setup
-- Moderate (4-8 endpoints): Add models.py and database.py for better organization
-- Complex (9+ endpoints): Create modular structure with separate routers and utilities
+4. PERFORMANCE AND OPTIMIZATION:
+   - Implement proper MongoDB connection pooling with Motor
+   - Use async/await patterns throughout the application
+   - Include caching strategies for frequently accessed data
+   - Add background task support for heavy operations
+   - Provide indexing recommendations in code comments
+   - Configure request/response compression
+   - Implement proper error handling with MongoDB-specific exceptions
+
+5. FILES TO GENERATE:
+   - app.py (complete FastAPI application with all endpoints)
+   - requirements.txt (all necessary dependencies)
+
+6. COMPLEXITY-BASED ARCHITECTURE:
+   - Simple (1-3 endpoints): Single app.py + requirements.txt with embedded MongoDB setup
+   - Moderate (4-8 endpoints): Add models.py and database.py for better organization  
+   - Complex (9+ endpoints): Create modular structure with separate routers and utilities
+
+7. AFTER generating the artifacts, use the createFileInSandbox tool to save each file:
+   - Save app.py with the complete application code
+   - Save requirements.txt with all dependencies
+
+EXAMPLE DEPENDENCIES FOR requirements.txt:
+fastapi==0.104.1
+uvicorn[standard]==0.24.0
+motor==3.3.2
+pymongo==4.6.0
+pydantic==2.5.0
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+python-multipart==0.0.6
+python-dotenv==1.0.0
 
 Focus on creating a robust, production-ready backend that implements all the specified features with MongoDB as the exclusive database, proper error handling, validation, and security measures.
 
-CRITICAL: AFTER GENERATING YOUR STRUCTURED OUTPUT, USE THE PROVIDED TOOLS:
-- Use 'createFileInSandbox' tool to save each generated file (app.py, requirements.txt, etc.)
-- Save files with their exact filenames to the backend folder
-- This ensures files are physically created for debugging and testing
-- The orchestrator depends on these files being saved to the generated-code/backend folder`;
+Remember: Generate the artifacts first, then use the tools to save them!`;
 }
 
 /**

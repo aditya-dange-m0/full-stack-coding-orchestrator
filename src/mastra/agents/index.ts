@@ -42,11 +42,5 @@ export {
   generateProjectStructure
 } from '../utils/frontend-orchestration';
 
-// Main orchestrator
-export {
-  MainOrchestrator,
-  executeCompleteWorkflow,
-  quickStart,
-  type MainOrchestratorInput,
-  type MainOrchestratorOutput
-} from '../orchestrators/main-orchestrator';
+// Note: Orchestrator exports moved to separate barrel file to avoid circular dependencies
+// Import orchestrator functions directly from '../orchestrators/main-orchestrator-v1' if needed

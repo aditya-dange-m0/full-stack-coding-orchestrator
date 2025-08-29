@@ -12,6 +12,7 @@
     "test:quick": "tsx test-workflow.ts quick",
     "test:blog": "tsx test-workflow.ts blog",
     "test:all": "tsx test-workflow.ts all",
+    "test:collaboration": "tsx test-collaboration.ts",
     "generate": "tsx test-workflow.ts custom"
   },
   "keywords": [],
@@ -28,6 +29,7 @@
     "@mastra/libsql": "^0.13.4",
     "@mastra/loggers": "^0.10.7",
     "@mastra/memory": "^0.13.1",
+    "@openrouter/ai-sdk-provider": "^1.1.2",
     "zod": "^3.25.76"
   },
   "devDependencies": {

@@ -5,7 +5,7 @@ import { LibSQLStore } from '@mastra/libsql';
 import { weatherWorkflow } from './workflows/weather-workflow';
 import { weatherAgent } from './agents/weather-agent';
 import { plannerAgent, uiuxAgent, backendCodeGenerationAgent, frontendCodeGenerationAgent } from './agents';
-import { orchestratorAgent } from './orchestrators/main-orchestrator-v1';
+import { orchestratorAgent } from './orchestrators';
 
 export const mastra = new Mastra({
   workflows: { weatherWorkflow },

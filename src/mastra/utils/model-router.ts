@@ -1,9 +1,15 @@
 import { openai } from '@ai-sdk/openai';
 import { google } from '@ai-sdk/google';
+import { createOpenRouter } from '@openrouter/ai-sdk-provider';
+
+// Initialize OpenRouter provider
+const openrouter = createOpenRouter({
+  apiKey: process.env.OPENROUTER_API_KEY,
+});
 
 /**
  * Dynamic Model Selector
- * @param modelIdentifier - Format: "platform:modelName" (e.g., "openai:gpt-4o")
+ * @param modelIdentifier - Format: "platform:modelName" (e.g., "openai:gpt-4o", "openrouter:anthropic/claude-3.5-sonnet")
  * @returns The appropriate model instance
  */
 export function getModel(modelIdentifier: string) {
@@ -14,6 +20,8 @@ export function getModel(modelIdentifier: string) {
       return openai(modelName);
     case "google":
       return google(modelName);
+    case "openrouter":
+      return openrouter(modelName);
     default:
       console.warn(
         `Unsupported model: ${modelIdentifier}. Defaulting to GPT-4o.`
@@ -91,10 +99,8 @@ export function getIntegrationModel(modelIdentifier: string) {
 export const supportedModels = [
   "openai:gpt-4o",
   "openai:gpt-4o-mini", 
-  "openai:gpt-3.5-turbo",
-  "google:gemini-2.0-flash-exp",
-  "google:gemini-1.5-flash",
-  "google:gemini-1.5-pro",
+  "google:gemini-2.5-flash",
+  "openrouter:deepseek/deepseek-chat-v3.1",
 ];
 
 // Simple validation function
@@ -109,9 +115,10 @@ export function getSupportedModelList(): string[] {
 
 // Simple recommendations
 export const MODEL_RECOMMENDATIONS = {
-  planning: ['openai:gpt-4o', 'google:gemini-1.5-pro'],
-  design: ['openai:gpt-4o', 'google:gemini-2.0-flash-exp'],
-  coding: ['openai:gpt-4o', 'google:gemini-1.5-pro'],
-  simple: ['openai:gpt-4o-mini', 'google:gemini-1.5-flash'],
-  economical: ['openai:gpt-4o-mini', 'google:gemini-1.5-flash'],
+  planning: ['openai:gpt-4o', 'google:gemini-1.5-pro', 'openrouter:anthropic/claude-3.5-sonnet'],
+  design: ['openai:gpt-4o', 'google:gemini-2.0-flash-exp', 'openrouter:anthropic/claude-3.5-sonnet'],
+  coding: ['openai:gpt-4o', 'google:gemini-1.5-pro', 'openrouter:anthropic/claude-3.5-sonnet'],
+  simple: ['openai:gpt-4o-mini', 'google:gemini-1.5-flash', 'openrouter:openai/gpt-4o-mini'],
+  economical: ['openai:gpt-4o-mini', 'google:gemini-1.5-flash', 'openrouter:anthropic/claude-3.5-haiku'],
+  powerful: ['openrouter:meta-llama/llama-3.1-405b-instruct', 'openrouter:anthropic/claude-3.5-sonnet', 'openai:gpt-4o'],
 } as const;

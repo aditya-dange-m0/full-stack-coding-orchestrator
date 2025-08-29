@@ -1,145 +1,174 @@
 import { Agent } from '@mastra/core/agent';
 import { z } from 'zod';
 import { getPlannerModel } from '../utils/model-router';
-import { getPlannerSystemPrompt, getPlannerUserPrompt, getPlannerRefinementPrompt } from '../prompts/planner.prompts';
+import { getPlannerSystemPrompt, getPlannerUserPrompt } from '../prompts/planner.prompts';
+import { BlackboardMemoryV2 } from '../memory/blackboard-memory-v2';
+import { createBlackboardTools } from '../memory/blackboard-tools-v2';
+import { sharedBlackboardMemory, sharedBlackboardTools } from '../memory/shared-blackboard';
+import { RuntimeContext } from '@mastra/core/runtime-context';
+import { LibSQLStore } from '@mastra/libsql';
 
-// Balanced Zod schemas - structured outside, descriptive contracts inside
-const DatabaseModelSchema = z.object({
-    name: z.string().describe('Model name'),
-    collection: z.string().describe('MongoDB collection name'),
-    fields: z.string().describe('Fields in JSON: array of {name, type (string|number|boolean|ObjectId|Date|array|object), required, optional validation, default, index, unique, reference}'),
-    relationships: z.string().optional().describe('Model relationships in JSON: array of {type (one-to-one|one-to-many|many-to-many), model, description}'),
-    business_rules: z.array(z.string()).optional().describe('Business logic rules for this model')
+export const DatabaseModelSchema = z.object({
+  name: z.string().describe('Model name, e.g., "Task"'),
+  collection: z.string().describe('MongoDB collection name, e.g., "tasks"'),
+  description: z
+    .string()
+    .describe(
+      'Textual description of model fields and purpose, e.g., "Fields: title (string), completed (boolean); Purpose: stores user tasks."'
+    ),
+  relationships: z
+    .string()
+    .optional()
+    .describe('Optional description of relationships, e.g., "One-to-many with Users."'),
+  business_rules: z
+    .string()
+    .optional()
+    .describe(
+      'Optional textual description of business rules, e.g., "Cannot create duplicate tasks; task title required."'
+    ),
 });
 
-const ApiEndpointSchema = z.object({
-    method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).describe('HTTP method'),
-    path: z.string().describe('API endpoint path'),
-    purpose: z.string().describe('What this endpoint does'),
-    auth_required: z.boolean().describe('Whether authentication is required'),
-    details: z.string().optional().describe('Endpoint details in JSON: {request_schema, response_schema, validation_rules, error_responses, rate_limiting, module}')
+
+export const ApiEndpointSchema = z.object({
+  method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).describe('HTTP method'),
+  path: z.string().describe('API endpoint path, e.g., "/tasks"'),
+  purpose: z.string().describe('Textual description of endpoint purpose'),
+  auth_required: z.boolean().describe('Whether authentication is required'),
+  details: z
+    .string()
+    .optional()
+    .describe(
+      'Optional textual details, e.g., "Request: {title}, Response: {id, title, completed}, Validation: title required"'
+    ),
 });
 
-const FeatureSchema = z.object({
-    name: z.string().describe('Feature name'),
-    description: z.string().describe('Detailed feature description'),
-    priority: z.enum(['high', 'medium', 'low']).describe('Feature priority'),
-    complexity: z.enum(['simple', 'moderate', 'complex']).describe('Implementation complexity'),
-    details: z.string().optional().describe('Feature details in JSON: {dependencies, user_stories, acceptance_criteria}')
+export const FeatureSchema = z.object({
+  name: z.string().describe('Feature name, e.g., "Task CRUD"'),
+  description: z.string().describe(
+    'Textual description of the feature, e.g., "Allows users to create, read, update, delete tasks."'
+  ),
+  priority: z.enum(['high', 'medium', 'low']).describe('Feature priority'),
+  complexity: z.enum(['simple', 'moderate', 'complex']).describe('Implementation complexity'),
+  details: z
+    .string()
+    .optional()
+    .describe(
+      'Optional textual details, e.g., "Dependencies: User authentication; Acceptance criteria: All CRUD operations functional."'
+    ),
 });
 
-const TechStackSchema = z.object({
-    frontend: z.string().describe('Frontend framework'),
-    backend: z.string().describe('Backend framework'),
-    database: z.string().describe('Database technology'),
-    additional: z.string().optional().describe('Additional tech in JSON: {authentication, styling, state_management, testing_frameworks}')
+export const TechStackSchema = z.object({
+  frontend: z.string().describe('Frontend framework, e.g., "React + TypeScript"'),
+  backend: z.string().describe('Backend framework, e.g., "FastAPI"'),
+  database: z.string().describe('Database technology, e.g., "MongoDB"'),
+  additional: z
+    .string()
+    .optional()
+    .describe(
+      'Optional textual description of additional tech, e.g., "Authentication: JWT, Styling: Tailwind, State: React Context"'
+    ),
 });
-
 
 export const PlannerOutputSchema = z.object({
-    project_name: z.string().describe('Short, descriptive project name'),
-    description: z.string().describe('Brief description of the project'),
-
-    // Enhanced feature planning
-    features: z.array(FeatureSchema).describe('Detailed feature specifications with priorities and dependencies'),
-
-    // Technology stack with more details
-    tech_stack: TechStackSchema.describe('Comprehensive technology stack'),
-
-    // Enhanced database design
-    database_models: z.array(DatabaseModelSchema).describe('Database models with relationships and business rules'),
-
-    // Enhanced API planning
-    api_endpoints: z.array(ApiEndpointSchema).describe('API endpoints with authentication and validation details'),
-
-    // Architecture and organization (flattened for LLM simplicity)
-    architecture: z.string().describe('Architecture plan in JSON: {patterns: [Repository, Service Layer, etc.], principles: [architectural principles], module_structure: {backend_modules: [{name, purpose, files, dependencies}], frontend_structure: [{folder, purpose, files}]}, data_flow: [description of data flow]}'),
-
-    // Environment and configuration (flattened for LLM simplicity)
-    environment: z.string().describe('Environment config in JSON: {variables: [{name, purpose, required, default}], configuration: [config files needed]}'),
-
-    // Implementation planning (flattened for LLM simplicity)
-    implementation: z.string().describe('Implementation roadmap in JSON: {phases: [{name, description, features, tasks, dependencies, estimated_time, success_criteria}], critical_path: [blocking items], risk_factors: [risks and mitigations]}'),
-
-    // User preferences for interactive planning (optional)
-    user_preferences: z.string().optional().describe('User preferences and feedback in JSON: {changes_requested: [specific changes], priorities: [priority adjustments], additional_features: [new features], concerns: [user concerns], approval_status: "pending" | "approved" | "needs_changes"}'),
-
-    // Legacy fields for backward compatibility
-    deliverables: z.array(z.string()).describe('Project deliverables'),
-    acceptance_criteria: z.array(z.string()).describe('Overall project acceptance criteria')
+  project_name: z.string().describe('Short, descriptive project name'),
+  description: z.string().describe('Brief textual description of the project'),
+  features: z
+    .array(FeatureSchema)
+    .describe('List of features with textual description, priority, complexity, optional details'),
+  tech_stack: TechStackSchema.describe('Technology stack for the project with optional additions'),
+  database_models: z
+    .array(DatabaseModelSchema)
+    .describe(
+      'List of database models with textual descriptions of fields, relationships, and business rules'
+    ),
+  api_endpoints: z
+    .array(ApiEndpointSchema)
+    .describe(
+      'List of API endpoints with textual description of purpose, auth, and optional details'
+    ),
+  architecture: z
+    .string()
+    .describe(
+      'Textual description of architecture plan, e.g., "Patterns: Repository, Service Layer; Modules: Backend modules - task.py, user.py; Frontend structure - components, pages; Data flow: frontend API calls to backend, database operations."'
+    ),
+  environment: z
+    .string()
+    .describe(
+      'Textual description of environment setup, e.g., "Variables: {MONGO_URI, PORT}; Config files: .env, config.json"'
+    ),
+  user_preferences: z
+    .string()
+    .optional()
+    .describe(
+      'Optional textual description of user preferences, requested changes, priorities, additional features, and approval status'
+    ),
+  deliverables: z
+    .array(z.string())
+    .describe('List of textual deliverables for the project, e.g., modules, components, APIs'),
+  acceptance_criteria: z
+    .array(z.string())
+    .describe('List of textual acceptance criteria defining success for the project'),
 });
 
-// Union schema for planner responses (either clarification request or full plan)
-export const PlannerResponseSchema =
-    z.object({
-        type: z.literal('complete_plan'),
-        data: PlannerOutputSchema
-    })
+export const PlannerResponseSchema = z.object({
+  type: z.literal('complete_plan'),
+  data: PlannerOutputSchema,
+});
 
 export type PlannerOutput = z.infer<typeof PlannerOutputSchema>;
 export type PlannerResponse = z.infer<typeof PlannerResponseSchema>;
 
-/**
- * Input interface for the Planner Agent - With Interactive Support
- */
+
 export interface PlannerInput {
     prompt: string;
     template: string;
     modelIdentifier?: string;
-    previousPlan?: PlannerOutput; // For refinement iterations
-    userFeedback?: string; // User feedback on previous plan
     threadId?: string; // For working memory persistence
     resourceId?: string; // For working memory persistence
+    useBlackboard?: boolean; // Enable blackboard memory integration
 }
 
-/**
- * Planner Agent - Creates comprehensive project plans for full-stack applications
- */
+// Use shared blackboard memory for planner
+// Commented out local memory instance - now using shared memory
+// const sharedBlackboardMemory = new BlackboardMemoryV2({
+//     storage: new LibSQLStore({
+//         url: ":memory:", // Use in-memory storage for now
+//     }),
+//     options: {
+//         workingMemory: {
+//             enabled: true,
+//             scope: 'resource', // Share across threads for same project
+//         },
+//         // Semantic recall disabled for now - requires vector store configuration
+//         // semanticRecall: {
+//         //     topK: 3,
+//         //     messageRange: { before: 2, after: 1 },
+//         //     scope: 'resource',
+//         // },
+//         lastMessages: 15,
+//     },
+// });
+
+// Use shared blackboard tools for planner
+// const plannerBlackboardTools = createBlackboardTools(sharedBlackboardMemory);
+
 export const plannerAgent = new Agent({
     name: 'Planner Agent',
-    description: 'Authoritative planning agent that creates comprehensive project plans for full-stack applications',
+    description: 'Authoritative planning agent that creates comprehensive project plans for full-stack applications with blackboard memory integration',
     instructions: getPlannerSystemPrompt(),
     model: ({ runtimeContext }) => {
-        const modelId = (runtimeContext?.get('modelIdentifier') as string) || 'openai:gpt-4o';
+        // Default to openai instead of google
+        const modelId = 'openai:gpt-4o-mini';
         const { model } = getPlannerModel(modelId);
         return model;
     },
-    memory: new (await import('@mastra/memory')).Memory({
-        options: {
-            workingMemory: {
-                enabled: true,
-                scope: 'thread',
-                template: `# Planning Session Context
-
-## Current Project
-- **Project Name**: 
-- **User Request**: 
-- **Project Type**: 
-- **Planning Status**: initial | refined | approved
-
-## User Preferences & Feedback
-- **Previous Feedback**: 
-- **Requested Changes**: 
-- **Priority Adjustments**: 
-- **Additional Features**: 
-- **Concerns Raised**: 
-
-## Planning History
-- **Initial Plan Created**: 
-- **Refinement Iterations**: 
-- **Key Decisions Made**: 
-
-## Technical Context
-- **Complexity Level**: 
-- **Authentication Required**: 
-- **Main Business Entities**: 
-- **Special Requirements**: 
-`
-            }
-        }
-    }),
+    memory: sharedBlackboardMemory,
+    tools: {
+        // Add blackboard tools for collaborative planning
+        ...sharedBlackboardTools
+    },
     defaultGenerateOptions: ({ runtimeContext }) => {
-        const modelId = (runtimeContext?.get('modelIdentifier') as string) || 'openai:gpt-4o';
+        const modelId = 'openai:gpt-4o-mini'; // Use openai as default
         const { config } = getPlannerModel(modelId);
 
         return {
@@ -159,7 +188,7 @@ export const plannerAgent = new Agent({
 });
 
 /**
- * Execute the Planner Agent - Simplified and Direct
+ * Execute the Planner Agent with Blackboard Memory Integration
  * @param input - Planner input parameters
  * @returns Complete planner output
  */
@@ -175,33 +204,56 @@ export async function executePlannerAgent(input: PlannerInput): Promise<PlannerO
         }
 
         // Prepare runtime context
-        const runtimeContext = new (await import('@mastra/core/runtime-context')).RuntimeContext();
-        if (input.modelIdentifier) {
-            runtimeContext.set('modelIdentifier', input.modelIdentifier);
-        }
+        const runtimeContext = new RuntimeContext();
+        // Note: RuntimeContext type constraints prevent dynamic model selection
+        // Using default model for blackboard integration
 
-        // Generate comprehensive user prompt (with refinement support)
-        const userPrompt = input.previousPlan && input.userFeedback 
-            ? getPlannerRefinementPrompt(input.prompt, input.template, input.previousPlan, input.userFeedback)
-            : getPlannerUserPrompt(input.prompt, input.template);
+        // Set default IDs if not provided
+        const threadId = input.threadId || `planning-thread-${Date.now()}`;
+        const resourceId = input.resourceId || 'default-project';
 
-        console.log('🎯 Executing Planner Agent...');
+        console.log('🎯 Executing Planner Agent with Blackboard Integration...');
         console.log(`📝 Prompt: ${input.prompt}`);
         console.log(`📋 Template: ${input.template}`);
-        console.log(`🤖 Model: ${input.modelIdentifier || 'openai:gpt-4o'}`);
-        if (input.previousPlan) {
-            console.log(`🔄 Refining previous plan based on user feedback`);
+        console.log(`� Thread ID: ${threadId}`);
+        console.log(`📁 Resource ID: ${resourceId}`);
+        console.log(`�🤖 Model: ${input.modelIdentifier || 'google:gemini-2.5-flash'}`);
+
+        // Initialize blackboard if this is a new planning session
+        if (input.useBlackboard !== false) {
+            try {
+                const existingMemory = await sharedBlackboardMemory.getBlackboardWorkingMemory({ 
+                    threadId, 
+                    resourceId 
+                });
+                
+                if (!existingMemory) {
+                    console.log('🆕 Initializing new blackboard for planning session...');
+                    await sharedBlackboardMemory.initializeBlackboard({
+                        threadId,
+                        resourceId,
+                        goal: input.prompt.substring(0, 200) + '...' // Use first part of prompt as initial goal
+                    });
+                } else {
+                    console.log('🔄 Resuming existing blackboard session...');
+                }
+            } catch (error) {
+                console.warn('⚠️ Failed to initialize blackboard, proceeding without it:', error);
+            }
         }
 
-        // Setup memory context for interactive planning
-        const memoryOptions = input.threadId ? {
-            memory: {
-                thread: { id: input.threadId },
-                resource: input.resourceId || 'planner-user'
-            }
-        } : {};
+        // Generate user prompt
+        const userPrompt = getPlannerUserPrompt(input.prompt, input.template);
 
-        // Execute the agent (structured output is predefined in defaultGenerateOptions)
+        // Setup memory context for planning session
+        const memoryOptions = {
+            memory: {
+                thread: { id: threadId },
+                resource: resourceId
+            }
+        };
+
+        // Execute the agent
         const response = await plannerAgent.generate(userPrompt, {
             runtimeContext,
             runId: `planner-${Date.now()}`,
@@ -243,6 +295,16 @@ export async function executePlannerAgent(input: PlannerInput): Promise<PlannerO
 
         // Business logic validation
         validatePlannerOutput(plannerOutput);
+
+        // Store plan in blackboard if enabled
+        if (input.useBlackboard !== false) {
+            try {
+                console.log('📝 Storing plan in blackboard memory...');
+                await storePlanInBlackboard(plannerOutput, threadId, resourceId);
+            } catch (error) {
+                console.warn('⚠️ Failed to store plan in blackboard:', error);
+            }
+        }
         
         console.log('✅ Planner Agent execution completed successfully');
         console.log(`📊 Generated: ${plannerOutput.features.length} features, ${plannerOutput.database_models.length} models, ${plannerOutput.api_endpoints.length} endpoints`);
@@ -266,6 +328,101 @@ export async function executePlannerAgent(input: PlannerInput): Promise<PlannerO
 }
 
 /**
+ * Store planner output in blackboard memory for other agents to access
+ * @param plannerOutput - The validated planner output
+ * @param threadId - Thread ID for the planning session
+ * @param resourceId - Resource ID for the project
+ */
+async function storePlanInBlackboard(
+    plannerOutput: PlannerOutput, 
+    threadId: string, 
+    resourceId: string
+): Promise<void> {
+    try {
+        // Convert planner output to blackboard plan format
+        const blackboardPlan = {
+            goal: plannerOutput.description,
+            highLevel: plannerOutput.architecture,
+            backend: {
+                services: plannerOutput.database_models.map(m => m.name),
+                dataModels: plannerOutput.database_models.map(m => m.name),
+                endpoints: plannerOutput.api_endpoints.map(e => `${e.method} ${e.path}`),
+                contracts: plannerOutput.api_endpoints.map(e => e.purpose),
+                techStack: [plannerOutput.tech_stack.backend],
+            },
+            frontend: {
+                routes: plannerOutput.api_endpoints.map(e => e.path),
+                components: plannerOutput.features.map(f => f.name),
+                state: plannerOutput.database_models.map(m => m.name),
+                techStack: [plannerOutput.tech_stack.frontend],
+            },
+            uiux: {
+                flows: plannerOutput.features.map(f => f.name),
+                wireframes: [],
+                guidelines: plannerOutput.acceptance_criteria,
+                designSystem: [],
+            },
+        };
+
+        // Update the blackboard working memory with the plan
+        await sharedBlackboardMemory.updateBlackboardWorkingMemory({
+            threadId,
+            resourceId,
+            update: { 
+                plan: blackboardPlan,
+                goal: plannerOutput.project_name 
+            },
+            updatedBy: 'planner',
+        });
+
+        // Create tasks for each feature
+        for (const feature of plannerOutput.features) {
+            const taskId = `task-${feature.name.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}`;
+            
+            await sharedBlackboardMemory.upsertWorkItem({
+                threadId,
+                resourceId,
+                task: {
+                    id: taskId,
+                    agent: feature.complexity === 'simple' ? 'backend' : 
+                           feature.name.toLowerCase().includes('ui') || feature.name.toLowerCase().includes('frontend') ? 'frontend' :
+                           feature.name.toLowerCase().includes('design') ? 'uiux' : 'backend',
+                    title: feature.name,
+                    description: feature.description,
+                    planRefs: [`${feature.name.toLowerCase().includes('frontend') ? 'frontend' : 'backend'}.services`],
+                    dependsOn: [],
+                    artifactIds: [],
+                    status: 'pending',
+                    blockers: [],
+                    iteration: 0,
+                },
+                updatedBy: 'planner',
+            });
+        }
+
+        // Record a decision about the tech stack choice
+        await sharedBlackboardMemory.addDecision({
+            threadId,
+            resourceId,
+            decision: {
+                id: `decision-techstack-${Date.now()}`,
+                madeBy: 'planner',
+                summary: `Selected tech stack: ${plannerOutput.tech_stack.frontend} + ${plannerOutput.tech_stack.backend} + ${plannerOutput.tech_stack.database}`,
+                rationale: plannerOutput.tech_stack.additional || 'Standard full-stack technology choices',
+                timestamp: new Date().toISOString(),
+                context: `Project: ${plannerOutput.project_name}`,
+            },
+            updatedBy: 'planner',
+        });
+
+        console.log('✅ Successfully stored plan in blackboard memory');
+    } catch (error) {
+        console.error('❌ Failed to store plan in blackboard:', error);
+        throw error;
+    }
+}
+
+/**
  * Validate planner output for business logic consistency and architectural soundness
  * @param output - Planner output to validate
  */
@@ -273,131 +430,68 @@ function validatePlannerOutput(output: PlannerOutput): void {
     const warnings: string[] = [];
     const errors: string[] = [];
 
-    // Check if database models support the planned features
-    const modelNames = output.database_models.map(m => m.name.toLowerCase());
-    const hasUserModel = modelNames.some(name => name.includes('user') || name.includes('account'));
+    // Basic required fields validation
+    if (!output.project_name || output.project_name.trim().length === 0) {
+        errors.push('Project name is required');
+    }
 
-    // Check for authentication requirements (handle both old and new schema)
-    const hasAuthFeatures = Array.isArray(output.features) && output.features.some(f => {
-        const featureText = typeof f === 'string' ? f : f.name + ' ' + f.description;
+    if (!output.description || output.description.trim().length === 0) {
+        errors.push('Project description is required');
+    }
+
+    // Validate tech stack basics
+    if (!output.tech_stack.frontend || !output.tech_stack.backend || !output.tech_stack.database) {
+        errors.push('Tech stack must include frontend, backend, and database technologies');
+    }
+
+    // Basic features validation
+    if (!output.features || output.features.length === 0) {
+        errors.push('At least one feature is required');
+    }
+
+    // Basic database models validation
+    if (!output.database_models || output.database_models.length === 0) {
+        errors.push('At least one database model is required');
+    }
+
+    // Basic API endpoints validation
+    if (!output.api_endpoints || output.api_endpoints.length === 0) {
+        errors.push('At least one API endpoint is required');
+    }
+
+    // Check for authentication requirements (loose check)
+    const hasAuthFeatures = output.features.some(f => {
+        const featureText = f.name + ' ' + f.description;
         return featureText.toLowerCase().includes('auth') ||
             featureText.toLowerCase().includes('login') ||
-            featureText.toLowerCase().includes('register') ||
             featureText.toLowerCase().includes('user');
     });
 
-    const hasAuthEndpoints = output.api_endpoints.some(e =>
-        e.path.toLowerCase().includes('auth') ||
-        e.path.toLowerCase().includes('login') ||
-        e.path.toLowerCase().includes('register') ||
-        e.path.toLowerCase().includes('user')
-    );
+    const modelNames = output.database_models.map(m => m.name.toLowerCase());
+    const hasUserModel = modelNames.some(name => name.includes('user') || name.includes('account'));
 
     if (hasAuthFeatures && !hasUserModel) {
         warnings.push('Authentication features detected but no User model found');
     }
 
-    if (hasAuthFeatures && !hasAuthEndpoints) {
-        warnings.push('Authentication features detected but no auth endpoints planned');
+    // Basic architecture validation
+    if (!output.architecture || output.architecture.trim().length < 20) {
+        warnings.push('Architecture section too brief - consider adding more detail');
     }
 
-    // Check for proper CRUD coverage
-    const methods = output.api_endpoints.map(e => e.method.toUpperCase());
-    const hasBasicCrud = ['GET', 'POST'].every(method => methods.includes(method));
-    const hasFullCrud = ['GET', 'POST', 'PUT', 'DELETE'].every(method => methods.includes(method));
-
-    if (!hasBasicCrud) {
-        warnings.push('Basic CRUD operations (GET, POST) not fully covered in API endpoints');
+    // Basic environment validation
+    if (!output.environment || output.environment.trim().length < 10) {
+        warnings.push('Environment section missing or too brief');
     }
 
-    if (!hasFullCrud && output.features.some(f => {
-        const featureText = typeof f === 'string' ? f : f.name + ' ' + f.description;
-        return featureText.toLowerCase().includes('crud');
-    })) {
-        warnings.push('Full CRUD operations requested but not all HTTP methods planned');
+    // Basic deliverables validation
+    if (!output.deliverables || output.deliverables.length === 0) {
+        warnings.push('No deliverables specified');
     }
 
-    // Validate database model completeness (flattened schema)
-    output.database_models.forEach(model => {
-        if (typeof model.fields === 'string') {
-            const fieldsText = model.fields.toLowerCase();
-            const hasId = fieldsText.includes('id') || fieldsText.includes('_id');
-            const hasTimestamp = fieldsText.includes('created') || fieldsText.includes('updated') || fieldsText.includes('timestamp');
-
-            if (!hasId) {
-                warnings.push(`Model ${model.name} missing ID field in fields specification`);
-            }
-
-            if (!hasTimestamp) {
-                warnings.push(`Model ${model.name} missing timestamp fields (created_at, updated_at) in specification`);
-            }
-        }
-    });
-
-    // Validate tech stack
-    if (!output.tech_stack.frontend || !output.tech_stack.backend || !output.tech_stack.database) {
-        errors.push('Tech stack must include frontend, backend, and database technologies');
-    }
-
-    // Validate project name
-    if (!output.project_name || output.project_name.trim().length === 0) {
-        errors.push('Project name is required');
-    }
-
-    // Validate features are specific and actionable (handle both old and new schema)
-    const vagueFeatures = output.features.filter(f => {
-        const featureText = typeof f === 'string' ? f : f.description;
-        return featureText.toLowerCase().includes('modern') ||
-            featureText.toLowerCase().includes('nice') ||
-            featureText.toLowerCase().includes('good') ||
-            featureText.length < 20;
-    });
-
-    if (vagueFeatures.length > 0) {
-        const vagueTexts = vagueFeatures.map(f => typeof f === 'string' ? f : f.name);
-        warnings.push(`Some features are too vague: ${vagueTexts.join(', ')}`);
-    }
-
-    // Validate new schema features have priorities and complexity
-    if (output.features.length > 0 && typeof output.features[0] === 'object') {
-        const featuresWithoutPriority = output.features.filter(f =>
-            typeof f === 'object' && !f.priority
-        );
-        if (featuresWithoutPriority.length > 0) {
-            warnings.push('Some features missing priority levels');
-        }
-    }
-
-    // Check for architectural consistency and completeness (flattened schema)
-    if (output.architecture) {
-        if (typeof output.architecture === 'string' && output.architecture.length < 50) {
-            warnings.push('Architecture section too brief - needs more detail');
-        }
-        
-        if (typeof output.architecture === 'string' && !output.architecture.includes('patterns')) {
-            warnings.push('Architecture section missing architectural patterns');
-        }
-        
-        if (typeof output.architecture === 'string' && !output.architecture.includes('module_structure')) {
-            warnings.push('Architecture section missing module structure planning');
-        }
-    }
-
-
-
-    // Check implementation planning (flattened schema)
-    if (output.implementation) {
-        if (typeof output.implementation === 'string' && output.implementation.length < 100) {
-            warnings.push('Implementation section too brief - needs detailed phases');
-        }
-        
-        if (typeof output.implementation === 'string' && !output.implementation.includes('phases')) {
-            warnings.push('Implementation section missing phase planning');
-        }
-        
-        if (typeof output.implementation === 'string' && !output.implementation.includes('estimated_time')) {
-            warnings.push('Implementation phases missing time estimates');
-        }
+    // Basic acceptance criteria validation
+    if (!output.acceptance_criteria || output.acceptance_criteria.length === 0) {
+        warnings.push('No acceptance criteria specified');
     }
 
     // Log warnings and errors
@@ -414,6 +508,84 @@ function validatePlannerOutput(output: PlannerOutput): void {
 
     console.log('✅ Planner output validation passed');
     if (warnings.length === 0) {
-        console.log('🎯 No architectural warnings - excellent planning quality');
+        console.log('🎯 No validation warnings - plan looks good');
+    } else {
+        console.log(`📝 ${warnings.length} minor warnings - plan is acceptable`);
     }
+}
+
+/**
+ * Get the current blackboard state for a project
+ * @param threadId - Thread ID for the planning session
+ * @param resourceId - Resource ID for the project
+ * @returns Current blackboard state or null if none exists
+ */
+export async function getBlackboardState(threadId: string, resourceId: string) {
+    try {
+        const workingMemory = await sharedBlackboardMemory.getBlackboardWorkingMemory({ 
+            threadId, 
+            resourceId 
+        });
+        
+        const metadata = await sharedBlackboardMemory.getBlackboardMetadata({ threadId });
+        
+        return {
+            workingMemory,
+            metadata,
+            hasState: !!workingMemory
+        };
+    } catch (error) {
+        console.error('Failed to get blackboard state:', error);
+        return { workingMemory: null, metadata: null, hasState: false };
+    }
+}
+
+/**
+ * Clear blackboard state for a project (useful for starting over)
+ * @param threadId - Thread ID for the planning session
+ * @param resourceId - Resource ID for the project
+ */
+export async function clearBlackboardState(threadId: string, resourceId: string) {
+    try {
+        // Initialize fresh blackboard
+        await sharedBlackboardMemory.initializeBlackboard({
+            threadId,
+            resourceId,
+            goal: 'New project'
+        });
+        console.log('✅ Blackboard state cleared and reinitialized');
+    } catch (error) {
+        console.error('Failed to clear blackboard state:', error);
+        throw error;
+    }
+}
+
+/**
+ * Enhanced planner execution with blackboard memory integration
+ * This is the recommended way to use the planner with blackboard memory
+ */
+export async function executePlannerWithBlackboard(input: Omit<PlannerInput, 'useBlackboard'>) {
+    const enhancedInput: PlannerInput = {
+        ...input,
+        useBlackboard: true,
+        threadId: input.threadId || `planning-${Date.now()}`,
+        resourceId: input.resourceId || 'default-project'
+    };
+    
+    console.log('🚀 Starting enhanced planner execution with blackboard integration...');
+    
+    // Check if there's existing state
+    const existingState = await getBlackboardState(
+        enhancedInput.threadId!, 
+        enhancedInput.resourceId!
+    );
+    
+    if (existingState.hasState) {
+        console.log('📋 Found existing blackboard state for this project');
+        console.log(`   - Tasks: ${existingState.metadata?.tasks.length || 0}`);
+        console.log(`   - Artifacts: ${existingState.metadata?.artifacts.length || 0}`);
+        console.log(`   - Decisions: ${existingState.metadata?.decisions.length || 0}`);
+    }
+    
+    return await executePlannerAgent(enhancedInput);
 }
